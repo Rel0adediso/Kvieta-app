@@ -63,12 +63,14 @@ public static class ProtectionServiceManager
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
         "Kvieta");
     public static string InstalledExecutablePath => Path.Combine(InstallDirectory, "Kvieta.exe");
+    private static string UninstallStagingRoot => Path.GetDirectoryName(InstallDirectory)!;
     public static string ProtectionDataDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         "Kvieta");
     public static string EnrollmentPath => Path.Combine(ProtectionDataDirectory, "guardian-enrollment.json");
     public static string ProcessStatePath => Path.Combine(ProtectionDataDirectory, "guardian-process.json");
     public static string ProtectedSettingsPath => Path.Combine(ProtectionDataDirectory, "protected-settings.json");
+    public static string PolicyRecoveryBackupPath => Path.Combine(ProtectionDataDirectory, "protected-policy-recovery.json");
     public static string AdministrativeActivityPath => Path.Combine(
         ProtectionDataDirectory,
         "administrative-activity.json");
@@ -188,20 +190,13 @@ public static class ProtectionServiceManager
             return false;
         }
 
-        string? executablePath = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
+        if (!File.Exists(InstalledExecutablePath))
         {
             return false;
         }
 
-        string? helperPath = null;
         try
         {
-            string helperDirectory = Path.Combine(Path.GetTempPath(), "Kvieta", "Uninstall");
-            Directory.CreateDirectory(helperDirectory);
-            helperPath = Path.Combine(helperDirectory, $"Kvieta.Uninstall.{Guid.NewGuid():N}.exe");
-            File.Copy(executablePath, helperPath, overwrite: false);
-
             string localDataPath = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Kvieta");
@@ -209,34 +204,76 @@ public static class ProtectionServiceManager
 
             ProcessStartInfo startInfo = new()
             {
-                FileName = helperPath,
+                FileName = InstalledExecutablePath,
                 UseShellExecute = true,
                 Verb = "runas",
-                WorkingDirectory = helperDirectory
+                WorkingDirectory = InstallDirectory
             };
-            startInfo.ArgumentList.Add("--uninstall-worker");
+            startInfo.ArgumentList.Add("--stage-uninstall-worker");
             startInfo.ArgumentList.Add(productCode);
             startInfo.ArgumentList.Add(removeLocalData ? "1" : "0");
             startInfo.ArgumentList.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(localDataPath)));
             startInfo.ArgumentList.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(userSid)));
             startInfo.ArgumentList.Add(language.ToString());
             startInfo.ArgumentList.Add(theme.ToString());
-            if (Process.Start(startInfo) is not null)
-            {
-                return true;
-            }
-
-            TryDelete(helperPath);
-            return false;
+            startInfo.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            using Process? worker = Process.Start(startInfo);
+            return worker is not null && worker.WaitForExit(15000) && worker.ExitCode == 0;
         }
         catch
         {
-            if (!string.IsNullOrWhiteSpace(helperPath))
-            {
-                TryDelete(helperPath);
-            }
             return false;
         }
+    }
+
+    public static bool StageElevatedUninstallWorker(IReadOnlyList<string> workerArguments)
+    {
+        if (!IsAdministrator() || workerArguments.Count != 7 ||
+            !string.Equals(Environment.ProcessPath, InstalledExecutablePath, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(workerArguments[0], ReadInstallerValue("ProductCode") as string, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        string directory = Path.Combine(UninstallStagingRoot, "Kvieta-Uninstall-" + Guid.NewGuid().ToString("N"));
+        WindowsProtectedDirectory.Ensure(directory);
+        string workerPath = Path.Combine(directory, "Kvieta.Uninstall.exe");
+        try
+        {
+            File.Copy(InstalledExecutablePath, workerPath, overwrite: false);
+            ProcessStartInfo startInfo = new(workerPath)
+            {
+                UseShellExecute = false,
+                WorkingDirectory = directory
+            };
+            startInfo.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = directory;
+            startInfo.ArgumentList.Add("--uninstall-worker");
+            foreach (string argument in workerArguments) startInfo.ArgumentList.Add(argument);
+            startInfo.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            using Process? worker = Process.Start(startInfo);
+            return worker is not null;
+        }
+        catch
+        {
+            TryDelete(workerPath);
+            throw;
+        }
+    }
+
+    public static bool IsStagedElevatedUninstallWorker(string productCode)
+    {
+        string? directory = Path.GetDirectoryName(Environment.ProcessPath);
+        if (!IsAdministrator() ||
+            !string.Equals(ReadInstallerValue("ProductCode") as string, productCode, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Path.GetFileName(Environment.ProcessPath), "Kvieta.Uninstall.exe", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Path.GetDirectoryName(directory), UninstallStagingRoot, StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFileName(directory)?.StartsWith("Kvieta-Uninstall-", StringComparison.Ordinal) != true)
+        {
+            return false;
+        }
+
+        WindowsProtectedDirectory.Verify(directory!);
+        return true;
     }
 
     public static int RunProductUninstall(string productCode)
@@ -279,19 +316,23 @@ public static class ProtectionServiceManager
 
         try
         {
-            string expectedDirectory = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "Kvieta", "Uninstall"));
-            string actualDirectory = Path.GetFullPath(Path.GetDirectoryName(executablePath) ?? string.Empty);
-            string fileName = Path.GetFileName(executablePath);
-            if (string.Equals(actualDirectory, expectedDirectory, StringComparison.OrdinalIgnoreCase) &&
-                fileName.StartsWith("Kvieta.Uninstall.", StringComparison.OrdinalIgnoreCase) &&
-                fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            string actualDirectory = Path.GetDirectoryName(executablePath)!;
+            if (string.Equals(Path.GetDirectoryName(actualDirectory), UninstallStagingRoot, StringComparison.OrdinalIgnoreCase) &&
+                Path.GetFileName(actualDirectory).StartsWith("Kvieta-Uninstall-", StringComparison.Ordinal) &&
+                string.Equals(Path.GetFileName(executablePath), "Kvieta.Uninstall.exe", StringComparison.OrdinalIgnoreCase))
             {
-                _ = MoveFileEx(executablePath, null, MoveFileDelayUntilReboot);
+                WindowsProtectedDirectory.Verify(actualDirectory);
+                foreach (string entry in Directory.GetFileSystemEntries(actualDirectory, "*", SearchOption.AllDirectories)
+                    .OrderByDescending(entry => entry.Length))
+                {
+                    _ = MoveFileEx(entry, null, MoveFileDelayUntilReboot);
+                }
+                _ = MoveFileEx(actualDirectory, null, MoveFileDelayUntilReboot);
             }
         }
         catch
         {
-            // The helper is harmless in Temp; a future cleanup can remove it.
+            // Uninstall has already finished if staging cleanup cannot be scheduled.
         }
     }
 
@@ -461,7 +502,7 @@ public static class ProtectionServiceManager
         }
     }
 
-    public static async Task<bool> RunElevatedInstallerAsync(bool install)
+    public static async Task<bool> RunElevatedInstallerAsync(bool install, AdminCredential? replacementCredential = null)
     {
         string executable = Environment.ProcessPath
             ?? throw new InvalidOperationException("Kvieta executable path is unavailable.");
@@ -471,8 +512,9 @@ public static class ProtectionServiceManager
             string userSid = WindowsIdentity.GetCurrent().User?.Value
                 ?? throw new InvalidOperationException("Current Windows user SID is unavailable.");
             string settingsPath = new JsonSettingsStore().FilePath;
+            string settingsSha256 = ComputeSha256(settingsPath);
             payload = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(
-                new GuardianInstallRequest(userSid, settingsPath))));
+                new GuardianInstallRequest(userSid, settingsPath, settingsSha256, replacementCredential))));
         }
 
         ProcessStartInfo startInfo = new()
@@ -614,6 +656,8 @@ public static class ProtectionServiceManager
 
     public static void MigrateCredentialStorage()
     {
+        WindowsProtectedDirectory.EnsureKvietaDataDirectory();
+        VerifyGuardianFiles();
         GuardianEnrollment? enrollment = LoadEnrollment();
         if (enrollment is null || string.IsNullOrWhiteSpace(enrollment.UserSid)) return;
 
@@ -624,12 +668,9 @@ public static class ProtectionServiceManager
                     () => new JsonSettingsStore(ProtectedSettingsPath, readOnly: true).LoadAsync())
                 .GetAwaiter()
                 .GetResult();
+            SetPolicyTimeZone(settings, settings.EnforcementTimeZoneId);
             File.WriteAllBytes(ProtectedSettingsPath, ProtectionPolicyChannel.CreateProtectedPolicyBytes(settings));
             HardenProtectedPolicyAcl(enrollment.UserSid);
-            if (!string.IsNullOrWhiteSpace(enrollment.SettingsPath))
-            {
-                File.Copy(ProtectedSettingsPath, enrollment.SettingsPath, overwrite: true);
-            }
         }
         HardenSensitiveFileAcl(EnrollmentPath);
         string throttlePath = Path.Combine(ProtectionDataDirectory, "guardian-auth-throttle.json");
@@ -642,6 +683,9 @@ public static class ProtectionServiceManager
         TryDelete(ProcessStatePath);
         TryDelete(PostInstallControlCenterPath);
         TryDelete(AdministrativeActivityPath);
+        TryDelete(PolicyRecoveryBackupPath);
+        TryDelete(ProtectedSettingsPath + ".bak");
+        ClearManagerDeviceEnrollment();
         TryDelete(ProtectedSettingsPath);
         TryDelete(EnrollmentPath);
     }
@@ -650,10 +694,10 @@ public static class ProtectionServiceManager
     {
         if (IsInstallerManaged)
         {
+            StopServiceIfPresent();
             int provisionResult = ProvisionInstallerManagedGuardian(payload);
-            return provisionResult == 0 && EnsureServiceRunning()
-                ? 0
-                : provisionResult == 0 ? 1 : provisionResult;
+            bool restarted = EnsureServiceRunning();
+            return provisionResult == 0 && !restarted ? 1 : provisionResult;
         }
 
         try
@@ -669,10 +713,8 @@ public static class ProtectionServiceManager
                 Encoding.UTF8.GetString(Convert.FromBase64String(payload)))
                 ?? throw new InvalidOperationException("Guardian enrollment request is invalid.");
             TraceInstallStep("payload.valid");
-            ControlSettings settings = Task.Run(
-                    () => new JsonSettingsStore(request.SettingsPath).LoadAsync())
-                .GetAwaiter()
-                .GetResult();
+            ControlSettings settings = ReadProvisioningSettings(request);
+            SetPolicyTimeZone(settings, null);
             TraceInstallStep("settings.loaded");
             if (!settings.RequiresGuardian || !settings.AdminPin.IsConfigured)
             {
@@ -686,16 +728,15 @@ public static class ProtectionServiceManager
             StopTrackedGuardianSessionIfPresent();
             TraceInstallStep("session.stopped");
             Directory.CreateDirectory(InstallDirectory);
-            Directory.CreateDirectory(ProtectionDataDirectory);
             TraceInstallStep("directories.ready");
             HardenProtectionDataAcl(request.UserSid);
+            ClearManagerDeviceEnrollment();
             TraceInstallStep("acl.ready");
             File.WriteAllText(EnrollmentPath, JsonSerializer.Serialize(
                 new GuardianEnrollment(request.UserSid, request.SettingsPath, settings.AdminPin)));
             HardenSensitiveFileAcl(EnrollmentPath);
             File.WriteAllBytes(ProtectedSettingsPath, ProtectionPolicyChannel.CreateProtectedPolicyBytes(settings));
             HardenProtectedPolicyAcl(request.UserSid);
-            File.Copy(ProtectedSettingsPath, request.SettingsPath, overwrite: true);
             File.WriteAllText(PostInstallControlCenterPath, "waiting");
             HardenReadOnlyFileAcl(PostInstallControlCenterPath, request.UserSid);
             TraceInstallStep("policy.ready");
@@ -744,19 +785,21 @@ public static class ProtectionServiceManager
             GuardianInstallRequest request = JsonSerializer.Deserialize<GuardianInstallRequest>(
                 Encoding.UTF8.GetString(Convert.FromBase64String(payload)))
                 ?? throw new InvalidOperationException("Guardian enrollment request is invalid.");
-            ControlSettings settings = Task.Run(
-                    () => new JsonSettingsStore(request.SettingsPath).LoadAsync())
-                .GetAwaiter()
-                .GetResult();
+            ControlSettings settings = ReadProvisioningSettings(request);
             if (!settings.RequiresGuardian || !settings.AdminPin.IsConfigured)
             {
                 TraceInstallStep("provision.failure.policy-not-protected");
                 return 3;
             }
 
-            Directory.CreateDirectory(ProtectionDataDirectory);
-            snapshot = GuardianProvisioningSnapshot.Capture(request.SettingsPath);
+            WindowsProtectedDirectory.EnsureKvietaDataDirectory();
+            VerifyGuardianFiles();
+            snapshot = GuardianProvisioningSnapshot.Capture();
             GuardianEnrollment? existingEnrollment = LoadEnrollment();
+            string? retainedZone = existingEnrollment?.UserSid == request.UserSid && File.Exists(ProtectedSettingsPath)
+                ? JsonSettingsStore.DeserializeSnapshot(File.ReadAllBytes(ProtectedSettingsPath)).EnforcementTimeZoneId
+                : null;
+            SetPolicyTimeZone(settings, retainedZone);
             if (settings.AdminPin.IsPublicMarker &&
                 (existingEnrollment is null ||
                  !string.Equals(existingEnrollment.UserSid, request.UserSid, StringComparison.OrdinalIgnoreCase) ||
@@ -772,6 +815,7 @@ public static class ProtectionServiceManager
                 settings.AdminPin,
                 existingEnrollment);
             HardenProtectionDataAcl(request.UserSid);
+            if (!ReferenceEquals(enrollment.AdminPin, existingEnrollment?.AdminPin)) ClearManagerDeviceEnrollment();
             WriteBytesAtomically(
                 EnrollmentPath,
                 JsonSerializer.SerializeToUtf8Bytes(enrollment));
@@ -781,7 +825,6 @@ public static class ProtectionServiceManager
                 ProtectedSettingsPath,
                 ProtectionPolicyChannel.CreateProtectedPolicyBytes(settings));
             HardenProtectedPolicyAcl(request.UserSid);
-            WriteBytesAtomically(request.SettingsPath, File.ReadAllBytes(ProtectedSettingsPath));
             WriteBytesAtomically(PostInstallControlCenterPath, Encoding.UTF8.GetBytes("waiting"));
             HardenReadOnlyFileAcl(PostInstallControlCenterPath, request.UserSid);
             TryDelete(AdministrativeActivityPath);
@@ -796,6 +839,85 @@ public static class ProtectionServiceManager
             TraceInstallStep($"provision.failure.{exception.GetType().Name}.{SanitizeInstallLogValue(exception.Message)}");
             return 1;
         }
+    }
+
+    private static ControlSettings ReadProvisioningSettings(GuardianInstallRequest request)
+    {
+        _ = new SecurityIdentifier(request.UserSid);
+        if (!Path.IsPathFullyQualified(request.SettingsPath) || Path.GetPathRoot(request.SettingsPath)?.Length != 3 ||
+            request.SettingsSha256?.Length != 64)
+            throw new InvalidDataException("The Guardian settings snapshot identity is missing.");
+
+        byte[] content;
+        using (FileStream file = new(request.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            if (file.Length is <= 0 or > 2_097_152)
+                throw new InvalidDataException("The Guardian settings snapshot length is invalid.");
+
+            content = new byte[checked((int)file.Length)];
+            file.ReadExactly(content);
+        }
+
+        if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(content), Convert.FromHexString(request.SettingsSha256)))
+            throw new InvalidDataException("The Guardian settings snapshot changed before provisioning.");
+
+        ControlSettings settings = JsonSettingsStore.DeserializeSnapshot(content);
+        if (request.ReplacementCredential is { IsConfigured: true, IsPublicMarker: false } replacement &&
+            settings.Mode == UsageMode.Family)
+        {
+            settings.AdminPin = replacement;
+        }
+
+        return settings;
+    }
+
+    internal static void SetPolicyTimeZone(ControlSettings settings, string? previousZone)
+    {
+        string zone = previousZone ?? TimeZoneInfo.Local.Id;
+        for (ControlSettings? policy = settings; policy is not null; policy = policy.PendingChange?.TargetSettings)
+        {
+            policy.EnforcementTimeZoneId = zone;
+        }
+    }
+
+    public static bool RestoreAuthoritativePolicyBackup()
+    {
+        if (!IsAdministrator()) return false;
+        WindowsProtectedDirectory.Verify(ProtectionDataDirectory);
+        VerifyGuardianFiles();
+        GuardianEnrollment enrollment = LoadEnrollment() ??
+            throw new InvalidOperationException("No Guardian policy is enrolled.");
+        string backupPath = File.Exists(PolicyRecoveryBackupPath) ? PolicyRecoveryBackupPath : ProtectedSettingsPath + ".bak";
+        if (!File.Exists(backupPath)) return false;
+        bool restart = GetState() == ProtectionServiceState.Running;
+        if (restart) StopServiceIfPresent();
+
+        bool restored = false;
+        try
+        {
+            ControlSettings? current = null;
+            try { current = JsonSettingsStore.DeserializeSnapshot(File.ReadAllBytes(ProtectedSettingsPath)); }
+            catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException) { }
+            ControlSettings backup = JsonSettingsStore.DeserializeSnapshot(File.ReadAllBytes(backupPath));
+            if (backup.RequiresGuardian && (current is null || backup.Mode == current.Mode))
+            {
+                backup.AdminPin = enrollment.AdminPin;
+                backup.RecoveryCodes = current?.RecoveryCodes ?? [];
+                backup.PendingChange = null;
+                SetPolicyTimeZone(backup, current?.EnforcementTimeZoneId ?? backup.EnforcementTimeZoneId);
+                if (WebGuardService.ApplyDirect(WebGuardService.FromSettings(backup) with { UserSid = enrollment.UserSid }))
+                {
+                    WriteBytesAtomically(ProtectedSettingsPath, ProtectionPolicyChannel.CreateProtectedPolicyBytes(backup));
+                    HardenProtectedPolicyAcl(enrollment.UserSid);
+                    restored = true;
+                }
+            }
+        }
+        finally
+        {
+            if (restart && !EnsureServiceRunning()) restored = false;
+        }
+        return restored;
     }
 
     public static GuardianEnrollment ResolveEnrollmentForProvisioning(
@@ -870,25 +992,26 @@ public static class ProtectionServiceManager
     }
 
     private sealed record GuardianProvisioningSnapshot(
-        string SettingsPath,
         byte[]? Enrollment,
         byte[]? ProtectedSettings,
-        byte[]? UserSettings,
         byte[]? PostInstallMarker)
     {
-        public static GuardianProvisioningSnapshot Capture(string settingsPath) => new(
-            settingsPath,
+        public static GuardianProvisioningSnapshot Capture() => new(
             ReadIfPresent(EnrollmentPath),
             ReadIfPresent(ProtectedSettingsPath),
-            ReadIfPresent(settingsPath),
             ReadIfPresent(PostInstallControlCenterPath));
 
         public void Restore()
         {
             RestoreFile(EnrollmentPath, Enrollment);
             RestoreFile(ProtectedSettingsPath, ProtectedSettings);
-            RestoreFile(SettingsPath, UserSettings);
             RestoreFile(PostInstallControlCenterPath, PostInstallMarker);
+            if (LoadEnrollment() is { } enrollment)
+            {
+                HardenSensitiveFileAcl(EnrollmentPath);
+                if (ProtectedSettings is not null) HardenProtectedPolicyAcl(enrollment.UserSid);
+                if (PostInstallMarker is not null) HardenReadOnlyFileAcl(PostInstallControlCenterPath, enrollment.UserSid);
+            }
         }
 
         private static byte[]? ReadIfPresent(string path) =>
@@ -912,7 +1035,8 @@ public static class ProtectionServiceManager
     {
         try
         {
-            Directory.CreateDirectory(ProtectionDataDirectory);
+            WindowsProtectedDirectory.EnsureKvietaDataDirectory();
+            WindowsProtectedDirectory.VerifyFileIfPresent(InstallLogPath);
             File.AppendAllText(
                 InstallLogPath,
                 $"{DateTimeOffset.UtcNow:O} pid={Environment.ProcessId} {step}{Environment.NewLine}");
@@ -927,6 +1051,10 @@ public static class ProtectionServiceManager
     {
         try
         {
+            WindowsProtectedDirectory.EnsureKvietaDataDirectory();
+            ClearManagerDeviceEnrollment();
+            TryDelete(PolicyRecoveryBackupPath);
+            TryDelete(ProtectedSettingsPath + ".bak");
             if (IsInstallerManaged)
             {
                 // Windows Installer owns the service registration. Removing protection
@@ -960,6 +1088,12 @@ public static class ProtectionServiceManager
         {
             return 1;
         }
+    }
+
+    private static void ClearManagerDeviceEnrollment()
+    {
+        File.Delete(ManagerDeviceEnrollmentStore.FilePath);
+        File.Delete(Path.Combine(ProtectionDataDirectory, "manager-recovery-replay.json"));
     }
 
     private static void StopServiceIfPresent()
@@ -1010,7 +1144,7 @@ public static class ProtectionServiceManager
             }
 
             using Process process = Process.GetProcessById(state.ProcessId);
-            string? executablePath = process.MainModule?.FileName;
+            string? executablePath = ProcessSecurityHardener.TryGetExecutablePath(process.Id);
             if (process.HasExited ||
                 process.SessionId != state.SessionId ||
                 process.StartTime.ToUniversalTime().Ticks != state.StartTimeUtcTicks ||
@@ -1061,31 +1195,22 @@ public static class ProtectionServiceManager
         }
     }
 
-    private static void HardenProtectionDataAcl(string userSid)
+    private static void VerifyGuardianFiles()
     {
-        ProcessStartInfo startInfo = new()
+        foreach (string path in new[]
         {
-            FileName = Path.Combine(Environment.SystemDirectory, "icacls.exe"),
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        startInfo.ArgumentList.Add(ProtectionDataDirectory);
-        startInfo.ArgumentList.Add("/inheritance:r");
-        startInfo.ArgumentList.Add("/remove:g");
-        startInfo.ArgumentList.Add("*S-1-5-32-545");
-        startInfo.ArgumentList.Add("/grant:r");
-        startInfo.ArgumentList.Add("*S-1-5-18:(OI)(CI)F");
-        startInfo.ArgumentList.Add("*S-1-5-32-544:(OI)(CI)F");
-        startInfo.ArgumentList.Add($"*{userSid}:(RX)");
-
-        using Process process = Process.Start(startInfo)
-            ?? throw new InvalidOperationException("Protection folder permissions could not be configured.");
-        process.WaitForExit();
-        if (process.ExitCode != 0)
+            EnrollmentPath, ProtectedSettingsPath, ProtectedSettingsPath + ".bak", ProtectedSettingsPath + ".lock",
+            AdministrativeActivityPath, PostInstallControlCenterPath, ProcessStatePath, PolicyRecoveryBackupPath,
+            ManagerDeviceEnrollmentStore.FilePath, Path.Combine(ProtectionDataDirectory, "guardian-auth-throttle.json"),
+            Path.Combine(ProtectionDataDirectory, "manager-recovery-replay.json"), Path.Combine(ProtectionDataDirectory, "security-audit.jsonl")
+        })
         {
-            throw new InvalidOperationException("Protection folder permissions could not be configured.");
+            WindowsProtectedDirectory.VerifyFileIfPresent(path);
         }
     }
+
+    private static void HardenProtectionDataAcl(string userSid) =>
+        WindowsProtectedDirectory.Ensure(ProtectionDataDirectory, userSid);
 
     public static void HardenSensitiveFileAcl(string path) => RunIcacls(
         path,
@@ -1234,7 +1359,8 @@ public static class ProtectionServiceManager
             : new Version(version.Major, version.Minor, Math.Max(0, version.Build));
 }
 
-public sealed record GuardianInstallRequest(string UserSid, string SettingsPath);
+public sealed record GuardianInstallRequest(
+    string UserSid, string SettingsPath, string? SettingsSha256 = null, AdminCredential? ReplacementCredential = null);
 public sealed record GuardianEnrollment(
     string UserSid,
     string SettingsPath,

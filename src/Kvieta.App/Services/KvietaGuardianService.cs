@@ -14,6 +14,7 @@ namespace Kvieta.App.Services;
 public sealed class KvietaGuardianService : ServiceBase
 {
     private const uint InvalidSessionId = 0xFFFFFFFF;
+    private static bool _runtimePrepared;
     private CancellationTokenSource? _cancellation;
     private Task? _worker;
 
@@ -31,6 +32,31 @@ public sealed class KvietaGuardianService : ServiceBase
     {
         Run(new KvietaGuardianService());
     }
+
+    internal static bool IsServiceLaunchedSession()
+    {
+        uint serviceProcessId = ProtectionPolicyChannel.GetGuardianServiceProcessId();
+        if (serviceProcessId == 0) return false;
+
+        return NtQueryInformationProcess(ProcessSecurityHardener.GetCurrentProcess(), 0, out ProcessBasicInformation information,
+                Marshal.SizeOf<ProcessBasicInformation>(), out _) == 0 &&
+            information.ParentProcessId == serviceProcessId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessBasicInformation
+    {
+        private nint _exitStatus;
+        private nint _pebAddress;
+        private nint _affinityMask;
+        private nint _basePriority;
+        private nint _processId;
+        public nuint ParentProcessId;
+    }
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(nint process, int informationClass,
+        out ProcessBasicInformation information, int informationSize, out int returnLength);
 
     protected override void OnStart(string[] args)
     {
@@ -159,7 +185,6 @@ public sealed class KvietaGuardianService : ServiceBase
             target => WebGuardService.ApplyDirect(WebGuardService.FromSettings(target) with { UserSid = enrollment.UserSid }));
         if (before.PendingChange is not null && settings.PendingChange is null && settings.RequiresGuardian)
         {
-            await new JsonSettingsStore(enrollment.SettingsPath).SaveAsync(settings, cancellationToken);
             return true;
         }
         if (settings.RequiresGuardian)
@@ -167,7 +192,18 @@ public sealed class KvietaGuardianService : ServiceBase
             return false;
         }
 
-        await new JsonSettingsStore(enrollment.SettingsPath).SaveAsync(settings, cancellationToken);
+        if (!TryGetEnrolledUserEnvironment(enrollment.UserSid, out _, out UserEnvironment? user) || user is null)
+        {
+            return false;
+        }
+
+        if (settings.AdminPin.IsPublicMarker) settings.AdminPin = new AdminCredential();
+        using (user)
+        {
+            string localSettings = Path.Combine(user.LocalAppData, "Kvieta", "settings.json");
+            await WindowsIdentity.RunImpersonatedAsync(user.Token,
+                () => new JsonSettingsStore(localSettings).SaveAsync(settings, cancellationToken));
+        }
         await new SecurityAuditLog().AppendAsync(
             "guardian.personal-relaxation",
             "applied",
@@ -205,6 +241,7 @@ public sealed class KvietaGuardianService : ServiceBase
                 return;
             }
 
+            InitializeUsageState(user);
             int? processId = LaunchProtectedSession(user);
             if (processId is null)
             {
@@ -228,6 +265,27 @@ public sealed class KvietaGuardianService : ServiceBase
         }
     }
 
+    private static void InitializeUsageState(UserEnvironment user)
+    {
+        GuardianUsageStateStore.Verify(user.UserSid);
+        if (GuardianUsageStateStore.Exists(user.UserSid)) return;
+        UsageLedger initial = WindowsIdentity.RunImpersonated(user.Token, () =>
+        {
+            try
+            {
+                string path = Path.Combine(user.LocalAppData, "Kvieta", "usage.json");
+                if (File.Exists(path) && new FileInfo(path).Length <= 8_388_608)
+                    return new JsonUsageStore(path).LoadAsync().GetAwaiter().GetResult();
+            }
+            catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+            {
+                // The prior user-owned file is only a one-time history migration.
+            }
+            return new UsageLedger();
+        });
+        GuardianUsageStateStore.Save(user.UserSid, initial);
+    }
+
     private static bool ShouldDeferForPostInstallControlCenter(int sessionId)
     {
         string path = ProtectionServiceManager.PostInstallControlCenterPath;
@@ -236,20 +294,30 @@ public sealed class KvietaGuardianService : ServiceBase
             return false;
         }
 
-        bool controlCenterProcessAlive = Process.GetProcessesByName("Kvieta").Any(process =>
+        TimeSpan graceElapsed = DateTime.UtcNow - File.GetCreationTimeUtc(path);
+        if (graceElapsed > TimeSpan.FromMinutes(5))
+        {
+            File.Delete(path);
+            return false;
+        }
+
+        bool controlCenterProcessAlive = false;
+        foreach (Process process in Process.GetProcessesByName("Kvieta"))
         {
             using (process)
             {
                 try
                 {
-                    return process.SessionId == sessionId;
+                    controlCenterProcessAlive |= process.SessionId == sessionId &&
+                        string.Equals(ProcessSecurityHardener.TryGetExecutablePath(process.Id), ProtectionServiceManager.InstalledExecutablePath,
+                            StringComparison.OrdinalIgnoreCase);
                 }
                 catch
                 {
-                    return false;
+                    // Ignore processes that exited or cannot be inspected.
                 }
             }
-        });
+        }
         string state = File.ReadAllText(path).Trim();
         if (controlCenterProcessAlive)
         {
@@ -262,7 +330,7 @@ public sealed class KvietaGuardianService : ServiceBase
         }
 
         if (string.Equals(state, "seen", StringComparison.Ordinal) ||
-            DateTime.UtcNow - File.GetCreationTimeUtc(path) > TimeSpan.FromSeconds(45))
+            graceElapsed > TimeSpan.FromSeconds(45))
         {
             File.Delete(path);
             return false;
@@ -333,6 +401,52 @@ public sealed class KvietaGuardianService : ServiceBase
         return false;
     }
 
+    internal static SafeAccessTokenHandle? TryGetPolicyUserToken(string userSid)
+    {
+        using WindowsIdentity caller = WindowsIdentity.GetCurrent();
+        if (caller.IsSystem)
+        {
+            if (!TryGetEnrolledUserEnvironment(userSid, out _, out UserEnvironment? user) || user is null)
+                return null;
+            using (user)
+            {
+                return DuplicateTokenEx(user.Token, 0x000C, IntPtr.Zero,
+                    SecurityImpersonationLevel.SecurityImpersonation, TokenType.TokenImpersonation, out SafeAccessTokenHandle token)
+                    ? token
+                    : null;
+            }
+        }
+
+        if (GetWindowThreadProcessId(GetShellWindow(), out uint shellProcessId) == 0) return null;
+        using SafeProcessHandle shell = OpenProcess(0x1000, false, shellProcessId);
+        if (shell.IsInvalid || !OpenProcessToken(shell, 0x000E, out SafeAccessTokenHandle desktopToken)) return null;
+        using (desktopToken)
+        using (WindowsIdentity desktop = new(desktopToken.DangerousGetHandle()))
+        {
+            if (!string.Equals(desktop.User?.Value, userSid, StringComparison.Ordinal) ||
+                new WindowsPrincipal(desktop).IsInRole(WindowsBuiltInRole.Administrator) && caller.User?.Value != userSid)
+                return null;
+
+            return DuplicateTokenEx(desktopToken, 0x000C, IntPtr.Zero,
+                SecurityImpersonationLevel.SecurityImpersonation, TokenType.TokenImpersonation, out SafeAccessTokenHandle token)
+                ? token
+                : null;
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern nint GetShellWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(uint access, bool inheritHandle, uint processId);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(SafeProcessHandle process, uint access, out SafeAccessTokenHandle token);
+
     private static bool HasTrackedGuardian(int sessionId)
     {
         try
@@ -350,7 +464,7 @@ public sealed class KvietaGuardianService : ServiceBase
             }
 
             using Process process = Process.GetProcessById(state.ProcessId);
-            string? executablePath = process.MainModule?.FileName;
+            string? executablePath = ProcessSecurityHardener.TryGetExecutablePath(process.Id);
             bool isAlive = !process.HasExited &&
                 process.SessionId == sessionId &&
                 process.StartTime.ToUniversalTime().Ticks == state.StartTimeUtcTicks &&
@@ -400,28 +514,43 @@ public sealed class KvietaGuardianService : ServiceBase
 
             try
             {
+                string runtime = PrepareSessionRuntime(executable);
+                nint cleanEnvironment = CreateSessionEnvironment(environment, runtime);
                 StartupInfo startupInfo = new()
                 {
                     Cb = Marshal.SizeOf<StartupInfo>(),
                     Desktop = "winsta0\\default"
                 };
                 string commandLine = $"\"{executable}\" --guardian-session";
-                if (CreateProcessAsUser(
+                SecurityAttributes processAttributes = new() { Length = Marshal.SizeOf<SecurityAttributes>() };
+                SecurityAttributes threadAttributes = new() { Length = Marshal.SizeOf<SecurityAttributes>() };
+                try
+                {
+                    processAttributes.Descriptor = ProcessSecurityHardener.CreateGuardianLaunchDescriptor(thread: false);
+                    threadAttributes.Descriptor = ProcessSecurityHardener.CreateGuardianLaunchDescriptor(thread: true);
+                    if (CreateProcessAsUser(
                         primaryToken,
                         executable,
                         new StringBuilder(commandLine),
-                        IntPtr.Zero,
-                        IntPtr.Zero,
+                        ref processAttributes,
+                        ref threadAttributes,
                         false,
                         0x00000400,
-                        environment,
+                        cleanEnvironment,
                         Path.GetDirectoryName(executable),
                         ref startupInfo,
                         out ProcessInformation processInformation))
+                    {
+                        CloseHandle(processInformation.Process);
+                        CloseHandle(processInformation.Thread);
+                        return processInformation.ProcessId;
+                    }
+                }
+                finally
                 {
-                    CloseHandle(processInformation.Process);
-                    CloseHandle(processInformation.Thread);
-                    return processInformation.ProcessId;
+                    ProcessSecurityHardener.FreeLaunchDescriptor(processAttributes.Descriptor);
+                    ProcessSecurityHardener.FreeLaunchDescriptor(threadAttributes.Descriptor);
+                    Marshal.FreeHGlobal(cleanEnvironment);
                 }
             }
             finally
@@ -431,6 +560,51 @@ public sealed class KvietaGuardianService : ServiceBase
         }
 
         return null;
+    }
+
+    private static string PrepareSessionRuntime(string executable)
+    {
+        string runtime = Path.Combine(ProtectionServiceManager.InstallDirectory, "GuardianRuntime");
+        if (_runtimePrepared) return runtime;
+
+        WindowsProtectedDirectory.Ensure(runtime,
+            new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null).Value, inheritRead: true);
+        ProcessStartInfo preparation = new(executable, "--prepare-guardian-runtime")
+        {
+            WorkingDirectory = ProtectionServiceManager.InstallDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        preparation.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = runtime;
+        using Process process = Process.Start(preparation) ??
+            throw new IOException("The Guardian runtime could not be prepared.");
+        if (!process.WaitForExit(15000) || process.ExitCode != 0)
+            throw new IOException("The Guardian runtime could not be prepared.");
+
+        _runtimePrepared = true;
+        return runtime;
+    }
+
+    private static nint CreateSessionEnvironment(nint environment, string runtime)
+    {
+        List<string> entries = [];
+        for (int offset = 0; ;)
+        {
+            string? entry = Marshal.PtrToStringUni(environment + offset);
+            if (string.IsNullOrEmpty(entry)) break;
+            offset += (entry.Length + 1) * sizeof(char);
+            if (!entry.StartsWith("DOTNET_", StringComparison.OrdinalIgnoreCase) &&
+                !entry.StartsWith("CORECLR_", StringComparison.OrdinalIgnoreCase) &&
+                !entry.StartsWith("COMPLUS_", StringComparison.OrdinalIgnoreCase) &&
+                !entry.StartsWith("COR_", StringComparison.OrdinalIgnoreCase) &&
+                !entry.StartsWith("PATH=", StringComparison.OrdinalIgnoreCase))
+                entries.Add(entry);
+        }
+
+        entries.Add("DOTNET_BUNDLE_EXTRACT_BASE_DIR=" + runtime);
+        entries.Add("PATH=" + Environment.SystemDirectory + ";" + Path.GetDirectoryName(Environment.SystemDirectory));
+        entries.Sort(StringComparer.OrdinalIgnoreCase);
+        return Marshal.StringToHGlobalUni(string.Join('\0', entries) + '\0');
     }
 
     private static bool TryGetUserEnvironment(uint sessionId, out UserEnvironment? environment)
@@ -608,9 +782,18 @@ public sealed class KvietaGuardianService : ServiceBase
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool CreateProcessAsUser(SafeAccessTokenHandle token, string? applicationName, StringBuilder commandLine,
-        IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint creationFlags, IntPtr environment,
+        ref SecurityAttributes processAttributes, ref SecurityAttributes threadAttributes, bool inheritHandles, uint creationFlags, IntPtr environment,
         string? currentDirectory, ref StartupInfo startupInfo, out ProcessInformation processInformation);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes
+    {
+        public int Length;
+        public nint Descriptor;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool InheritHandle;
+    }
 }

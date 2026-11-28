@@ -24,6 +24,11 @@ if (args.Length == 2 && args[0] == "--relay-decision-check")
     await RelayInteropChecks.CheckDecisionAsync(args[1]);
     return;
 }
+if (args is ["--manager-relay-local-test", var localRelay])
+{
+    await ManagerRelayInteropChecks.RunAsync(new Uri(localRelay));
+    return;
+}
 
 if (args.Contains("--phone-window-checks", StringComparer.Ordinal))
 {
@@ -46,7 +51,7 @@ if (args.Contains("--local-timeout-checks", StringComparer.Ordinal))
 if (args.Contains("--companion-preview", StringComparer.Ordinal))
 {
     await using LocalManagerDeviceEnrollmentEndpoint previewEndpoint =
-        LocalManagerDeviceEnrollmentEndpoint.Start(_ => Task.FromResult(false), DateTimeOffset.UtcNow);
+        LocalManagerDeviceEnrollmentEndpoint.StartForLoopbackTest(_ => Task.FromResult(false), DateTimeOffset.UtcNow);
     Console.WriteLine(previewEndpoint.PairingUri.AbsoluteUri);
     await Task.Delay(TimeSpan.FromMinutes(2));
     return;
@@ -298,7 +303,7 @@ Assert(ManagerDeviceAuthorizationService.CreateSignedContent(protocolVector) ==
 Assert(QrCodeImageService.Create("http://192.168.1.2:24873/token/").PixelWidth > 0,
     "Companion eşleştirme QR görseli üretilemedi.");
 await using (LocalManagerDeviceEnrollmentEndpoint endpoint =
-    LocalManagerDeviceEnrollmentEndpoint.Start(_ => Task.FromResult(false), DateTimeOffset.UtcNow))
+    LocalManagerDeviceEnrollmentEndpoint.StartForLoopbackTest(_ => Task.FromResult(false), DateTimeOffset.UtcNow))
 {
     using HttpClient localClient = new() { Timeout = TimeSpan.FromSeconds(5) };
     using HttpResponseMessage siteResponse = await localClient.GetAsync(endpoint.PairingUri);
@@ -314,9 +319,9 @@ await using (LocalManagerDeviceEnrollmentEndpoint endpoint =
         "Standart kullanıcı yerel eşleştirme endpoint'ini açamadı.");
 }
 await using (LocalManagerDeviceEnrollmentEndpoint firstEndpoint =
-    LocalManagerDeviceEnrollmentEndpoint.Start(_ => Task.FromResult(false), DateTimeOffset.UtcNow))
+    LocalManagerDeviceEnrollmentEndpoint.StartForLoopbackTest(_ => Task.FromResult(false), DateTimeOffset.UtcNow))
 await using (LocalManagerDeviceEnrollmentEndpoint secondEndpoint =
-    LocalManagerDeviceEnrollmentEndpoint.Start(_ => Task.FromResult(false), DateTimeOffset.UtcNow))
+    LocalManagerDeviceEnrollmentEndpoint.StartForLoopbackTest(_ => Task.FromResult(false), DateTimeOffset.UtcNow))
 {
     Assert(firstEndpoint.PairingUri.Port != secondEndpoint.PairingUri.Port,
         "Açık kalmış eşleştirme oturumu yeni QR oturumunun başlamasını engelledi.");
@@ -396,7 +401,7 @@ Assert(enrollmentVerificationCode.Length == 8 && enrollmentVerificationCode.All(
     "Enrollment doğrulama kodu teklif edilen cihaz kimliğine bağlı değil.");
 bool localEnrollmentAccepted = false;
 await using (LocalManagerDeviceEnrollmentEndpoint endpoint =
-    LocalManagerDeviceEnrollmentEndpoint.Start(request =>
+    LocalManagerDeviceEnrollmentEndpoint.StartForLoopbackTest(request =>
     {
         localEnrollmentAccepted = ManagerDeviceEnrollmentService.VerifyRequest(request, DateTimeOffset.UtcNow);
         return Task.FromResult(localEnrollmentAccepted);
@@ -442,7 +447,7 @@ Assert(ManagerDeviceAuthorizationService.VerifyResponse(
         challengeNow.AddMinutes(3)),
     "Yönetici telefonunun imzası, iptal durumu veya challenge süresi doğrulanmadı.");
 bool localRecoveryAccepted = false;
-await using (LocalRecoveryEndpoint endpoint = LocalRecoveryEndpoint.Start(
+await using (LocalRecoveryEndpoint endpoint = LocalRecoveryEndpoint.StartForLoopbackTest(
     managerEnrollment,
     managerChallenge,
     _ =>
@@ -531,7 +536,7 @@ Assert(ManagerDeviceTransferService.CompleteTransfer(
     !ManagerDeviceTransferService.Revoke(managerEnrollment, challengeNow).IsActive,
     "Yönetici telefonu aktarımı imzaları, süresi veya eski cihaz iptali doğru uygulanmadı.");
 bool localTransferAccepted = false;
-await using (LocalManagerDeviceTransferEndpoint endpoint = LocalManagerDeviceTransferEndpoint.Start(
+await using (LocalManagerDeviceTransferEndpoint endpoint = LocalManagerDeviceTransferEndpoint.StartForLoopbackTest(
     managerEnrollment,
     request =>
     {
@@ -543,6 +548,8 @@ await using (LocalManagerDeviceTransferEndpoint endpoint = LocalManagerDeviceTra
 {
     using HttpClient localClient = new() { Timeout = TimeSpan.FromSeconds(5) };
     Uri apiUri = new(endpoint.TransferUri, "api");
+    string? displayedTransferCode = null;
+    endpoint.ProposalReceived += (code, _) => displayedTransferCode = code;
     ManagerDeviceTransferRequest proposal = new(
         replacementEnrollment,
         deviceTransfer with { CurrentDeviceSignatureBase64 = string.Empty });
@@ -552,6 +559,9 @@ await using (LocalManagerDeviceTransferEndpoint endpoint = LocalManagerDeviceTra
         "application/json");
     using HttpResponseMessage proposalResponse = await localClient.PostAsync(apiUri, proposalContent);
     string currentPhase = await localClient.GetStringAsync(apiUri);
+    Assert(displayedTransferCode == ManagerDeviceVerificationCode.ForTransfer(proposal.Transfer),
+        "The computer did not display the verification code for the proposed device.");
+    endpoint.ConfirmProposal();
     using StringContent invalidApprovalContent = new(
         JsonSerializer.Serialize(new
         {

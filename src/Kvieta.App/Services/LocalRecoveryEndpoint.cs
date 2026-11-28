@@ -7,7 +7,7 @@ namespace Kvieta.App.Services;
 
 public sealed class LocalRecoveryEndpoint : IAsyncDisposable
 {
-    private readonly LocalNetworkHttpServer _server;
+    private readonly IManagerDeviceEndpointServer _server;
     private readonly ManagerDeviceEnrollment _enrollment;
     private readonly RecoveryChallenge _challenge;
     private readonly Func<RecoveryChallengeResponse, Task<bool>> _authorizeResponse;
@@ -17,7 +17,7 @@ public sealed class LocalRecoveryEndpoint : IAsyncDisposable
     private int _challengeConsumed;
 
     private LocalRecoveryEndpoint(
-        LocalNetworkHttpServer server,
+        IManagerDeviceEndpointServer server,
         ManagerDeviceEnrollment enrollment,
         RecoveryChallenge challenge,
         Func<RecoveryChallengeResponse, Task<bool>> authorizeResponse,
@@ -28,30 +28,39 @@ public sealed class LocalRecoveryEndpoint : IAsyncDisposable
         _challenge = challenge;
         _authorizeResponse = authorizeResponse;
         _routeToken = routeToken;
-        RecoveryUri = new Uri($"http://{server.Address}:{server.Port}/{routeToken}/");
+        RecoveryUri = server.GetBrowserUri(routeToken);
         _expirationTask = StopWhenExpiredAsync(_expirationCancellation.Token);
     }
 
     public Uri RecoveryUri { get; }
 
-    public static LocalRecoveryEndpoint Start(
+    internal static LocalRecoveryEndpoint StartForLoopbackTest(
         ManagerDeviceEnrollment enrollment,
         Func<RecoveryChallengeResponse, Task<bool>> authorizeResponse,
         DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(enrollment);
-        return Start(
+        return CreateAsync(
             enrollment,
             new RecoveryChallengeService().Issue(enrollment.DeviceId, now),
             authorizeResponse,
-            now);
+            now, loopback: true).GetAwaiter().GetResult();
     }
 
-    public static LocalRecoveryEndpoint Start(
+    public static Task<LocalRecoveryEndpoint> StartAsync(
         ManagerDeviceEnrollment enrollment,
         RecoveryChallenge challenge,
         Func<RecoveryChallengeResponse, Task<bool>> authorizeResponse,
-        DateTimeOffset now)
+        DateTimeOffset now) => CreateAsync(enrollment, challenge, authorizeResponse, now, loopback: false);
+
+    internal static LocalRecoveryEndpoint StartForLoopbackTest(
+        ManagerDeviceEnrollment enrollment, RecoveryChallenge challenge,
+        Func<RecoveryChallengeResponse, Task<bool>> authorizeResponse, DateTimeOffset now) =>
+        CreateAsync(enrollment, challenge, authorizeResponse, now, loopback: true).GetAwaiter().GetResult();
+
+    private static async Task<LocalRecoveryEndpoint> CreateAsync(
+        ManagerDeviceEnrollment enrollment, RecoveryChallenge challenge,
+        Func<RecoveryChallengeResponse, Task<bool>> authorizeResponse, DateTimeOffset now, bool loopback)
     {
         ArgumentNullException.ThrowIfNull(enrollment);
         ArgumentNullException.ThrowIfNull(challenge);
@@ -67,8 +76,11 @@ public sealed class LocalRecoveryEndpoint : IAsyncDisposable
 
         string routeToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
         LocalRecoveryEndpoint? endpoint = null;
-        LocalNetworkHttpServer server = LocalNetworkHttpServer.Start(
-            (request, cancellationToken) => endpoint!.HandleRequestAsync(request, cancellationToken));
+        Task<LocalNetworkHttpResponse> Handle(LocalNetworkHttpRequest request, CancellationToken cancellation) =>
+            endpoint!.HandleRequestAsync(request, cancellation);
+        IManagerDeviceEndpointServer server = loopback
+            ? LocalNetworkHttpServer.Start(Handle)
+            : await ManagerDeviceRelayServer.StartAsync(routeToken, challenge.ExpiresAtUtc, Handle);
         endpoint = new LocalRecoveryEndpoint(
             server,
             enrollment,

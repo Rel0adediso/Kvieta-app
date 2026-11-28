@@ -94,11 +94,19 @@ public static class ApplicationIdentityService
             string.Equals(rule.PackageFamilyName, packageFamilyName, StringComparison.OrdinalIgnoreCase);
         bool canRelocateBySignature = !string.IsNullOrWhiteSpace(rule.PublisherThumbprint) &&
             !string.IsNullOrWhiteSpace(rule.OriginalFileName);
-        if (!pathMatch && !packageMatch && !canRelocateBySignature) return false;
+        bool requiresHash = rule.RequireSha256;
+        if (!pathMatch && !packageMatch && !canRelocateBySignature && !requiresHash) return false;
 
         try
         {
             string cacheKey = GetCacheKey(fullPath);
+            if (requiresHash &&
+                (string.IsNullOrWhiteSpace(rule.Sha256) ||
+                 !string.Equals(rule.Sha256, HashCache.GetOrAdd(cacheKey, _ => ComputeSha256(fullPath)),
+                     StringComparison.OrdinalIgnoreCase))) return false;
+
+            if (requiresHash && string.IsNullOrWhiteSpace(rule.PublisherThumbprint)) return true;
+
             if (!string.IsNullOrWhiteSpace(rule.OriginalFileName) &&
                 !string.Equals(
                     rule.OriginalFileName,
@@ -112,11 +120,6 @@ public static class ApplicationIdentityService
                     PublisherCache.GetOrAdd(cacheKey, _ => ReadTrustedPublisherThumbprint(fullPath)),
                     StringComparison.OrdinalIgnoreCase)) return false;
 
-            if (rule.RequireSha256 &&
-                !string.Equals(
-                    rule.Sha256,
-                    HashCache.GetOrAdd(cacheKey, _ => ComputeSha256(fullPath)),
-                    StringComparison.OrdinalIgnoreCase)) return false;
             return true;
         }
         catch { return false; }

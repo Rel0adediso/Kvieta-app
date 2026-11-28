@@ -4,6 +4,7 @@ namespace Kvieta.Core.Services;
 public sealed class SessionEngine
 {
     private readonly ControlSettings _settings;
+    private readonly TimeZoneInfo? _enforcementTimeZone;
     private bool _testOverrideActive;
     private long _testOverrideLimitSeconds;
 
@@ -11,6 +12,11 @@ public sealed class SessionEngine
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         Ledger = ledger ?? throw new ArgumentNullException(nameof(ledger));
+        _enforcementTimeZone = settings.RequiresGuardian ||
+            settings.Mode == UsageMode.Personal && settings.PersonalProtectionLevel == PersonalProtectionLevel.Balanced
+            ? ResolveEnforcementTimeZone(settings.EnforcementTimeZoneId)
+            : null;
+        now = ToPolicyTime(now);
 
         // When starting in Personal mode or on PC startup, remote locks shouldn't lock out the new session
         if (_settings.Mode == UsageMode.Personal)
@@ -32,6 +38,7 @@ public sealed class SessionEngine
 
     public ClockChangeKind ObserveClock(DateTimeOffset now, TimeSpan systemUptime, string? bootId = null)
     {
+        now = ToPolicyTime(now);
         ClockChangeKind change = ClockIntegrityMonitor.Observe(Ledger, now, systemUptime, bootId);
         if (change == ClockChangeKind.Reboot && _settings.Mode == UsageMode.Personal)
         {
@@ -47,6 +54,7 @@ public sealed class SessionEngine
 
     public SessionSnapshot GetSnapshot(DateTimeOffset now)
     {
+        now = ToPolicyTime(now);
         Refresh(now);
         ScheduleStatus schedule = ScheduleEvaluator.Evaluate(_settings, now);
         long limitSeconds = GetLimitSeconds(now);
@@ -79,6 +87,7 @@ public sealed class SessionEngine
 
     public bool StartOrResume(DateTimeOffset now)
     {
+        now = ToPolicyTime(now);
         Refresh(now);
         if (Ledger.RemoteLockActive || Ledger.State is not (SessionState.Ready or SessionState.Paused))
         {
@@ -100,6 +109,7 @@ public sealed class SessionEngine
 
     public bool Pause(DateTimeOffset now)
     {
+        now = ToPolicyTime(now);
         Refresh(now);
         if (Ledger.State != SessionState.Active)
         {
@@ -115,6 +125,7 @@ public sealed class SessionEngine
 
     public void EndSession(DateTimeOffset now)
     {
+        now = ToPolicyTime(now);
         Refresh(now);
         if (Ledger.State is SessionState.Active or SessionState.Paused)
         {
@@ -125,13 +136,14 @@ public sealed class SessionEngine
 
     public long Accrue(TimeSpan elapsed, DateTimeOffset now)
     {
+        now = ToPolicyTime(now);
         long seconds = Math.Max(0, (long)Math.Floor(elapsed.TotalSeconds));
         if (seconds == 0 || elapsed <= TimeSpan.Zero)
         {
             return 0;
         }
 
-        DateTimeOffset cursor = now.AddSeconds(-seconds);
+        DateTimeOffset cursor = ToPolicyTime(now.AddSeconds(-seconds));
         Refresh(cursor);
         long remaining = seconds;
         long accrued = 0;
@@ -200,6 +212,7 @@ public sealed class SessionEngine
 
     public void ForceStartForTesting(DateTimeOffset now)
     {
+        now = ToPolicyTime(now);
         Ledger.ClockRollbackUntilUtc = null;
         Ledger.LastUpdatedUtc = now.ToUniversalTime();
         Refresh(now);
@@ -211,6 +224,7 @@ public sealed class SessionEngine
 
     public void AddBonusMinutes(int minutes, DateTimeOffset now)
     {
+        now = ToPolicyTime(now);
         if (minutes <= 0)
         {
             return;
@@ -228,6 +242,17 @@ public sealed class SessionEngine
 
         Touch(now);
     }
+
+    private static TimeZoneInfo? ResolveEnforcementTimeZone(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        try { return TimeZoneInfo.FindSystemTimeZoneById(id); }
+        catch (TimeZoneNotFoundException) { return TimeZoneInfo.Utc; }
+        catch (InvalidTimeZoneException) { return TimeZoneInfo.Utc; }
+    }
+
+    private DateTimeOffset ToPolicyTime(DateTimeOffset now) =>
+        _enforcementTimeZone is null ? now : TimeZoneInfo.ConvertTime(now, _enforcementTimeZone);
 
     private void Refresh(DateTimeOffset now)
     {

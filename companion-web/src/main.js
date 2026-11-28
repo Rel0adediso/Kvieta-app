@@ -1,9 +1,13 @@
 import { p256 } from "@noble/curves/nist.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
-const config = window.__KVIETA_CONFIG__;
-const stateKey = "kvieta-manager-device-v1";
+const localTestConfig = ["localhost", "127.0.0.1"].includes(location.hostname)
+  ? window.__KVIETA_CONFIG__
+  : undefined;
+let stateKey = "kvieta-manager-device-v2";
 const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder("utf-8", { fatal: true });
+let relay;
 
 const $ = (selector) => document.querySelector(selector);
 const encodeField = (value) => btoa(String.fromCharCode(...textEncoder.encode(value)));
@@ -132,7 +136,8 @@ function verificationCode(content, digits = 6) {
 }
 
 async function api(method, body) {
-  const response = await fetch(config.apiUrl, {
+  if (!localTestConfig) return relayApi(method, body);
+  const response = await fetch(localTestConfig.apiUrl, {
     method,
     cache: "no-store",
     headers: body ? { "Content-Type": "application/json" } : undefined,
@@ -140,6 +145,82 @@ async function api(method, body) {
   });
   if (!response.ok) throw new Error(`Kvieta isteği reddetti (${response.status}).`);
   return response.json();
+}
+
+async function readRelayInvitation() {
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const room = fragment.get("room");
+  const token = fragment.get("token");
+  const keyHex = fragment.get("key");
+  if (![room, token, keyHex].every(value => /^[a-f0-9]{64}$/.test(value ?? ""))) {
+    throw new Error("Bu bağlantı geçersiz. Bilgisayardaki QR kodunu yeniden tara.");
+  }
+  history.replaceState(null, "", location.pathname);
+  const bytes = Uint8Array.from(keyHex.match(/../g), value => Number.parseInt(value, 16));
+  const key = await crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt", "decrypt"]);
+  bytes.fill(0);
+  return { room, token, key };
+}
+
+function relayAuthenticationData(id, direction) {
+  return textEncoder.encode(`kvieta-manager-relay-v1\n${relay.room}\n${id}\n${direction}`);
+}
+
+async function relayApi(method, body) {
+  const id = [...crypto.getRandomValues(new Uint8Array(16))]
+    .map(value => value.toString(16).padStart(2, "0")).join("");
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = new Uint8Array(await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: relayAuthenticationData(id, "request") },
+    relay.key,
+    textEncoder.encode(JSON.stringify({ method, body: body === undefined ? "" : JSON.stringify(body) })),
+  ));
+  const box = toBase64(Uint8Array.of(...iv, ...encrypted));
+  const base = `/v1/manager/${relay.room}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  const authorization = { Authorization: `Bearer ${relay.token}` };
+  try {
+    const submitted = await fetch(`${base}/requests`, {
+      method: "POST",
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      headers: { ...authorization, "Content-Type": "application/json" },
+      body: JSON.stringify({ id, box }),
+      signal: controller.signal,
+    });
+    if (submitted.status !== 202) throw new Error("Bilgisayarda bu işlem artık açık değil.");
+
+    while (!controller.signal.aborted) {
+      const response = await fetch(`${base}/response/${id}`, {
+        cache: "no-store",
+        credentials: "omit",
+        redirect: "error",
+        headers: authorization,
+        signal: controller.signal,
+      });
+      if (response.status === 200) {
+        const { box: responseBox } = await response.json();
+        const packed = fromBase64(responseBox);
+        const plain = await crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: packed.subarray(0, 12), additionalData: relayAuthenticationData(id, "response") },
+          relay.key,
+          packed.subarray(12),
+        );
+        const result = JSON.parse(textDecoder.decode(plain));
+        if (result.status !== 200) throw new Error(`Kvieta isteği reddetti (${result.status}).`);
+        if (!/^[a-f0-9]{64}$/.test(result.deviceScope)) throw new Error("Bilgisayar kimliği doğrulanamadı.");
+        stateKey = `kvieta-manager-device-v2:${result.deviceScope}`;
+        return result.payload;
+      }
+      if (response.status !== 204) throw new Error("Bilgisayarda bu işlem artık açık değil.");
+      await new Promise(resolve => setTimeout(resolve, 650));
+    }
+    throw new Error("Bilgisayardan yanıt alınamadı.");
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function setBusy(busy) {
@@ -227,6 +308,7 @@ async function proposeTransfer(endpoint) {
   };
   transfer.NewDeviceSignatureBase64 = signContent(transferSignedContent(transfer), privateKey);
   await api("POST", { Replacement: replacement, Transfer: transfer });
+  return verificationCode(transferSignedContent(transfer), 8);
 }
 
 async function approveTransfer(endpoint) {
@@ -244,6 +326,7 @@ async function approveTransfer(endpoint) {
 
 async function start() {
   try {
+    if (!localTestConfig) relay = await readRelayInvitation();
     const endpoint = await api("GET");
     const enrollment = endpoint.service === "kvieta-enrollment";
     const recovery = endpoint.service === "kvieta-recovery";
@@ -255,7 +338,9 @@ async function start() {
       ? verificationCode(enrollmentSignedContent(enrollmentRequest.Enrollment), 8)
       : recovery
         ? verificationCode(recoverySignedContent(endpoint.challenge))
-        : endpoint.verificationCode;
+        : transferCurrent
+          ? verificationCode(transferSignedContent(endpoint.request.Transfer), 8)
+          : "";
     $("#title").textContent = enrollment
       ? "Yönetici telefonunu eşleştir"
       : recovery
@@ -268,27 +353,34 @@ async function start() {
       : recovery
         ? "Bu onay yalnız bilgisayarda seçilen yeni PIN kimliğine bağlıdır."
         : transferNew
-          ? "Yeni telefon anahtarını oluştur. Ardından aynı QR'ı eski kayıtlı telefonla tekrar tara."
+          ? "Yeni telefon anahtarını oluştur. Telefonda çıkan kodu bilgisayardaki kodla karşılaştır."
           : "Yeni telefonu devralan cihaz olarak yetkilendirmek için eski yönetici anahtarıyla imzala.";
     $("#code").textContent = code;
     $("#approve").textContent = enrollment
       ? "Kod eşleşiyor · Eşleştir"
       : transferNew
-        ? "Kod eşleşiyor · Yeni telefonu hazırla"
+        ? "Yeni telefonu hazırla"
         : "Kod eşleşiyor · Onayla";
     $("#approve").onclick = async () => {
       setBusy(true);
       try {
         if (enrollment) await approveEnrollment(enrollmentRequest);
         else if (recovery) await approveRecovery(endpoint);
-        else if (transferNew) await proposeTransfer(endpoint);
-        else await approveTransfer(endpoint);
+        else if (transferNew) $("#code").textContent = await proposeTransfer(endpoint);
+        else {
+          const current = await api("GET");
+          if (!current.confirmedOnComputer ||
+              transferSignedContent(current.request.Transfer) !== transferSignedContent(endpoint.request.Transfer)) {
+            throw new Error("Önce kodu bilgisayarda doğrula, sonra tekrar dene.");
+          }
+          await approveTransfer(endpoint);
+        }
         showResult(enrollment
           ? "Teklif gönderildi. Kodlar eşleşiyorsa bilgisayardan eşleştirmeyi onayla."
           : recovery
             ? "PIN sıfırlama onaylandı."
             : transferNew
-              ? "Yeni telefon hazır. Şimdi aynı QR'ı eski kayıtlı telefonla tara."
+              ? "Kodlar eşleşiyorsa bilgisayardan onayla. Ardından aynı QR'ı kayıtlı telefonla tara."
               : "Yönetici cihazı aktarımı tamamlandı.");
       } catch (error) {
         showResult(error.message || "İşlem tamamlanamadı.", true);

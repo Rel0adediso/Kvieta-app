@@ -1,4 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
+import { managerResponse } from './manager.mjs';
+
+export { ManagerMailbox } from './manager.mjs';
 
 const hex = /^[a-f0-9]{64}$/;
 const headers = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' };
@@ -8,6 +11,8 @@ const hash = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-2
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === '/manager' || url.pathname.startsWith('/manager/') ||
+        url.pathname.startsWith('/v1/manager/')) return managerResponse(request, env, url.pathname);
     if (request.method === 'GET' && url.pathname === '/health') return reply(200, { service: 'kvieta-companion-relay', version: 2 });
     const match = url.pathname.match(/^\/v1\/rooms\/([a-f0-9]{64})(\/decision|\/fcm)?$/);
     if (url.search || !match || !['PUT', 'GET', 'DELETE', 'POST'].includes(request.method) || (match[2] && request.method === 'DELETE')) return reply(404);
@@ -17,14 +22,19 @@ export default {
     if (!(await env.REQUEST_LIMIT.limit({ key: ip })).success) return reply(429);
     const room = match[1], decision = match[2] === '/decision', fcm = match[2] === '/fcm';
     const tokenHash = await hash(token);
-    // One bounded preview mailbox avoids unbounded creation of objects by anonymous callers.
-    const mailbox = env.MAILBOX.getByName('preview-v1');
+    if (decision && request.method === 'GET' && tokenHash !== room) return reply(403);
+    if (!decision && !fcm && request.method !== 'GET' && tokenHash !== room) return reply(403);
+    const shard = env.MAILBOX.getByName('room-v2-' + room.slice(0, 2));
+    const legacy = env.MAILBOX.getByName('preview-v1');
+    const inShard = await shard.hasRoom(room);
+    const inLegacy = !inShard && await legacy.hasRoom(room);
+    const mailbox = inLegacy ? legacy : shard;
+    if (!inShard && !inLegacy && !decision && !fcm && request.method !== 'GET' &&
+        !(await env.ROOM_CREATION_LIMIT.limit({ key: ip })).success) return reply(429);
     if (decision && request.method === 'GET') {
-      if (tokenHash !== room) return reply(403);
       return mailbox.readDecision(room);
     }
     if (!decision && !fcm && request.method === 'GET') return mailbox.read(room, tokenHash);
-    if (!decision && !fcm && tokenHash !== room) return reply(403);
     if (request.method === 'DELETE') return mailbox.revoke(room);
     if (Number(request.headers.get('Content-Length') ?? 0) > 16384) return reply(413);
     let total = 0;
@@ -126,6 +136,10 @@ export class Mailbox extends DurableObject {
     }
     this.sql.exec('CREATE TABLE IF NOT EXISTS budget (day TEXT PRIMARY KEY, count INTEGER NOT NULL)');
   }
+  hasRoom(id) {
+    return this.sql.exec('SELECT 1 FROM rooms WHERE id = ? AND updated >= ?', id, Date.now() - 7 * 86400000)
+      .toArray().length > 0;
+  }
   async write(id, body) {
     const now = Date.now();
     // SQL work is synchronous; no await between checking sequence and replacing data.
@@ -191,7 +205,7 @@ export class Mailbox extends DurableObject {
       this.sql.exec('INSERT INTO budget(day,count) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET count=count+1', day);
     }
     // Keep a tombstone so an in-flight old upload cannot recreate a revoked room.
-    this.sql.exec("INSERT INTO rooms(id,reader,box,sequence,updated,revoked) VALUES(?,'',NULL,0,?,1) ON CONFLICT(id) DO UPDATE SET box=NULL,revoked=1,updated=excluded.updated", id, Date.now());
+    this.sql.exec("INSERT INTO rooms(id,reader,box,sequence,updated,revoked) VALUES(?,'',NULL,0,?,1) ON CONFLICT(id) DO UPDATE SET box=NULL,revoked=1,updated=excluded.updated,decision_box=NULL,fcm_token=NULL", id, Date.now());
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 86400000);
     return reply(200);
   }

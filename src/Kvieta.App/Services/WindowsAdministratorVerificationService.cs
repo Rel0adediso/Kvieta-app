@@ -39,10 +39,9 @@ public static class WindowsAdministratorVerificationService
 
         if (IsAdministrator())
         {
-            if (RequiresLocalCompanionFirewall(auditEvent) &&
-                !await EnsureLocalCompanionFirewallRuleAsync())
+            if (auditEvent == "recovery.manager-device.enroll")
             {
-                return false;
+                await EnsureLocalCompanionFirewallRuleAsync();
             }
             try
             {
@@ -51,6 +50,14 @@ public static class WindowsAdministratorVerificationService
             catch
             {
                 // Non-critical diagnostic
+            }
+            if (auditEvent == "recovery.last-known-good.restore" && File.Exists(ProtectionServiceManager.ProtectedSettingsPath))
+            {
+                return ProtectionServiceManager.RestoreAuthoritativePolicyBackup();
+            }
+            if (auditEvent == "recovery.clock-anomaly.clear" && ProtectionServiceManager.LoadEnrollment() is { } enrollment)
+            {
+                GuardianUsageStateStore.ClearClockAnomaly(enrollment.UserSid);
             }
             return auditEvent != "recovery.installer.repair" ||
                 await ProtectionServiceManager.RunProductRepairAsync(requestElevation: false);
@@ -84,11 +91,6 @@ public static class WindowsAdministratorVerificationService
         }
     }
 
-    private static bool RequiresLocalCompanionFirewall(string auditEvent) =>
-        auditEvent is "recovery.manager-device.enroll" or
-            "recovery.manager-device.transfer" or
-            "recovery.manager-device.consume";
-
     public static async Task<bool> EnsureLocalCompanionFirewallRuleAsync()
     {
         if (!IsAdministrator()) return false;
@@ -103,7 +105,7 @@ public static class WindowsAdministratorVerificationService
             "advfirewall", "firewall", "add", "rule",
             $"name={CompanionFirewallRuleName}", "dir=in", "action=allow",
             $"program={executable}", "protocol=TCP",
-            $"localport={LocalNetworkHttpServer.FirstCompanionPort}-{LocalNetworkHttpServer.LastCompanionPort}",
+            $"localport={DashboardEndpoint.LocalPort}",
             "profile=private", "remoteip=localsubnet", "enable=yes") == 0;
     }
 

@@ -32,6 +32,8 @@ public partial class SessionSurfaceWindow : Window
     private bool _returnToControlCenter;
     private bool _forceSurfaceVisible;
     private bool _controlCenterOpen;
+    private bool ControlCenterMayCoverSession => _controlCenterOpen &&
+        !(_viewModel.IsProtectedPersonalMode && (_viewModel.IsBlocked || _viewModel.IsRemotelyLocked));
     private bool _limitActionHandled;
     private bool _surfaceTransitionInProgress;
     private bool _surfaceRecoveryQueued;
@@ -659,7 +661,7 @@ public partial class SessionSurfaceWindow : Window
             _forceSurfaceVisible = true;
         }
 
-        if (_controlCenterOpen)
+        if (ControlCenterMayCoverSession)
         {
             _widget?.Hide();
             Hide();
@@ -702,7 +704,7 @@ public partial class SessionSurfaceWindow : Window
             _viewModel.ShouldShowSessionSurfaces,
             IsVisible,
             _forceSurfaceVisible || !_viewModel.IsActive,
-            _controlCenterOpen,
+            ControlCenterMayCoverSession,
             _modalDialogOpen,
             _surfaceTransitionInProgress);
     }
@@ -713,7 +715,7 @@ public partial class SessionSurfaceWindow : Window
             _viewModel.ShouldShowSessionSurfaces,
             IsVisible,
             _forceSurfaceVisible || !_viewModel.IsActive,
-            _controlCenterOpen,
+            ControlCenterMayCoverSession,
             _surfaceTransitionInProgress);
         SessionTaskManagerControl.SetTaskManagerDisabled(guard);
         return guard;
@@ -730,7 +732,7 @@ public partial class SessionSurfaceWindow : Window
         return SessionSurfaceRecoveryPolicy.ShouldCoverAllDisplays(
             _viewModel.ShouldShowSessionSurfaces,
             _forceSurfaceVisible || !_viewModel.IsActive,
-            _controlCenterOpen);
+            ControlCenterMayCoverSession);
     }
 
     private void QueueSessionSurfaceRecovery()
@@ -914,7 +916,7 @@ public partial class SessionSurfaceWindow : Window
                 await _viewModel.SaveAsync();
             }
 
-            bool resumed = decision.ShouldResume && !_controlCenterOpen &&
+            bool resumed = decision.ShouldResume && (!_controlCenterOpen || _viewModel.IsProtectedPersonalMode) &&
                 await _viewModel.StartOrResumeAsync();
             if (decision.ShouldRefreshSurfaces || resumed)
             {
@@ -1002,7 +1004,7 @@ public partial class SessionSurfaceWindow : Window
 
             if (_returnToControlCenter)
             {
-                if (_viewModel.CanUnlockLocally)
+                if (_viewModel.CanUnlockLocally && !_viewModel.IsProtectedPersonalMode)
                 {
                     await _viewModel.UnlockLocallyAsync();
                 }
@@ -1073,8 +1075,7 @@ public partial class SessionSurfaceWindow : Window
         _controlCenterOpen = true;
         _forceSurfaceVisible = false;
         _widget?.Hide();
-        Hide();
-        _displayShieldManager.Refresh();
+        EnsureCorrectSurface();
     }
 
     public async Task SwitchToUserSettingsStoreAsync()

@@ -27,7 +27,13 @@ public sealed class SecurityAuditLog(string? filePath = null)
         try
         {
             string? directory = Path.GetDirectoryName(FilePath);
-            if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
+            if (OperatingSystem.IsWindows() && filePath is null)
+            {
+                WindowsProtectedDirectory.EnsureKvietaDataDirectory();
+                WindowsProtectedDirectory.VerifyFileIfPresent(FilePath);
+                WindowsProtectedDirectory.VerifyFileIfPresent(FilePath + ".lock");
+            }
+            else if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
             await using FileStream fileLock = await AcquireFileLockAsync(cancellationToken);
             DateTimeOffset now = DateTimeOffset.UtcNow;
             List<SecurityAuditEntry> entries = LoadRetainedEntries(now, MaximumEntries - 1);

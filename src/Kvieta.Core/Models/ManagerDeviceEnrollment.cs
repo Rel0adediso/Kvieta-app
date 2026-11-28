@@ -5,7 +5,8 @@ public sealed record ManagerDeviceEnrollment(
     string DeviceName,
     string PublicKeyPem,
     DateTimeOffset EnrolledAtUtc,
-    DateTimeOffset? RevokedAtUtc = null)
+    DateTimeOffset? RevokedAtUtc = null,
+    int BrowserTransportVersion = 1)
 {
     public bool IsActive => RevokedAtUtc is null;
 }

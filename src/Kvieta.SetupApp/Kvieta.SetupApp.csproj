@@ -12,6 +12,7 @@
     <Description>Kvieta guided Windows installer</Description>
     <ApplicationIcon>../../assets/branding/kvieta.ico</ApplicationIcon>
     <PublishSingleFile>true</PublishSingleFile>
+    <StartupHookSupport>false</StartupHookSupport>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <InformationalVersion Condition="'$(InformationalVersion)' == ''">$(KvietaReleaseLabel)</InformationalVersion>

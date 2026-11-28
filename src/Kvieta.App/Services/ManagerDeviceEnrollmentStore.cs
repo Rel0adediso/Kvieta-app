@@ -8,6 +8,7 @@ namespace Kvieta.App.Services;
 
 public static class ManagerDeviceEnrollmentStore
 {
+    private const int SecureBrowserTransport = 2;
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -25,7 +26,9 @@ public static class ManagerDeviceEnrollmentStore
             ManagerDeviceEnrollment? enrollment = File.Exists(FilePath)
                 ? JsonSerializer.Deserialize<ManagerDeviceEnrollment>(File.ReadAllText(FilePath), JsonOptions)
                 : null;
-            return enrollment is not null && IsValid(enrollment) ? enrollment : null;
+            return enrollment is { BrowserTransportVersion: SecureBrowserTransport } && IsValid(enrollment)
+                ? enrollment
+                : null;
         }
         catch
         {
@@ -45,7 +48,8 @@ public static class ManagerDeviceEnrollmentStore
         string temporaryPath = $"{FilePath}.tmp.{Environment.ProcessId}.{Guid.NewGuid():N}";
         try
         {
-            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(enrollment, JsonOptions));
+            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(
+                enrollment with { BrowserTransportVersion = SecureBrowserTransport }, JsonOptions));
             File.Move(temporaryPath, FilePath, overwrite: true);
             string? userSid = ProtectionServiceManager.LoadEnrollment()?.UserSid;
             if (string.IsNullOrWhiteSpace(userSid))

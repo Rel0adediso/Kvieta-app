@@ -19,6 +19,9 @@ public static class ManagerDeviceVerificationCode
         return FromContent(ManagerDeviceAuthorizationService.CreateSignedContent(challenge));
     }
 
+    public static string ForTransfer(ManagerDeviceTransfer transfer) =>
+        FromContent(ManagerDeviceTransferService.CreateSignedContent(transfer), 100_000_000, "D8");
+
     public static string FromContent(string content)
         => FromContent(content, 1_000_000, "D6");
 

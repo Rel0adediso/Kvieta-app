@@ -65,6 +65,7 @@ public sealed class ControlSettings
     public int UsageRetentionDays { get; set; } = 90;
     public int PersonalChangeDelayMinutes { get; set; } = 60;
     public bool StrictPersonalMode { get; set; }
+    public string? EnforcementTimeZoneId { get; set; }
     public PersonalProtectionLevel PersonalProtectionLevel { get; set; } = PersonalProtectionLevel.Balanced;
     public int WeeklyReductionGoalPercent { get; set; }
     public FocusRhythmTargetKind FocusRhythmTargetKind { get; set; } = FocusRhythmTargetKind.Minutes;

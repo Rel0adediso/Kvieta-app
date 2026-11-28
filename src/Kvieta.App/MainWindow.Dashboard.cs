@@ -19,19 +19,19 @@ public partial class MainWindow
 
     private async Task OpenPhoneHubAsync()
     {
-        if (_viewModel.HasAdminPin)
+        if (_viewModel.IsFamilyMode)
         {
+            if (!_viewModel.HasAdminPin)
+            {
+                _viewModel.StatusMessage = LocalizationService.Get("RecoveryCodesRequirePin");
+                return;
+            }
+
             AdminPinWindow verification = AdminPinWindow.CreateVerification(_viewModel.VerifyAdminPinAsync, RecoverAdminPinAsync);
             verification.Owner = this;
             if (verification.ShowDialog() != true) return;
             _managementPin = verification.ResultPin;
         }
-        else if (_viewModel.IsFamilyMode)
-        {
-            _viewModel.StatusMessage = LocalizationService.Get("RecoveryCodesRequirePin");
-            return;
-        }
-
         DashboardEndpoint? endpoint = null;
         try
         {
@@ -64,8 +64,8 @@ public partial class MainWindow
     {
         ControlSettings policy = _viewModel.CreateSettingsSnapshot();
         if (!policy.RequiresGuardian) return true;
-        AdminCredential? personal = policy.Mode == UsageMode.Personal ? policy.AdminPin : null;
-        return await ProtectionPolicyChannel.AuthorizeMobilePolicyAsync(relay, personal is null ? _managementPin : null, personal);
+        bool guardedPersonal = policy.Mode == UsageMode.Personal;
+        return await ProtectionPolicyChannel.AuthorizeMobilePolicyAsync(relay, guardedPersonal ? null : _managementPin, guardedPersonal);
     }
 
     internal static async Task<object> ReadDashboardSnapshotAsync()
@@ -124,7 +124,7 @@ public partial class MainWindow
         string? decisionToken = null;
         try { decisionToken = DashboardRelay.Load(DashboardRelay.StorePath)?.Relay?.Client.DecisionToken; }
         catch { /* A damaged pairing store must not stop the local dashboard. */ }
-        bool hasAdminPin = settings.AdminPin.IsConfigured;
+        bool hasAdminPin = settings.Mode == UsageMode.Family && settings.AdminPin.IsConfigured;
         MobileCommandReceipt? commandReceipt = null;
         try { commandReceipt = new MobileCommandJournal(MobileCommandJournal.DefaultPath).Current(); } catch { }
         return new

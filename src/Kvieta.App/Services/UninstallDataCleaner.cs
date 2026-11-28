@@ -1,4 +1,6 @@
 using System.IO;
+using System.Security.Principal;
+using Kvieta.Core.Services;
 using Microsoft.Win32;
 
 namespace Kvieta.App.Services;
@@ -13,13 +15,20 @@ public static class UninstallDataCleaner
     public static UninstallCleanupResult Clean(string localDataPath, string userSid, bool removeLocalData)
     {
         List<string> failedPaths = [];
-        TryRemoveStartupRegistration(userSid, failedPaths);
-
         try
         {
-            if (!SessionTaskManagerControl.TrySetTaskManagerDisabled(false, userSid)) failedPaths.Add("Task Manager policy");
+            using var token = KvietaGuardianService.TryGetPolicyUserToken(userSid);
+            if (token is null) failedPaths.Add("Windows user cleanup");
+            else WindowsIdentity.RunImpersonated(token, () =>
+            {
+                TryRemoveStartupRegistration(userSid, failedPaths);
+                if (!SessionTaskManagerControl.TrySetTaskManagerDisabled(false, userSid))
+                    failedPaths.Add("Task Manager policy");
+                if (removeLocalData)
+                    TryDeleteKvietaDirectory(localDataPath, path => IsSafeLocalDataDirectory(path, userSid), failedPaths);
+            });
         }
-        catch { failedPaths.Add("Task Manager policy"); }
+        catch { failedPaths.Add("Windows user cleanup"); }
 
         try
         {
@@ -30,12 +39,13 @@ public static class UninstallDataCleaner
         if (removeLocalData)
         {
             TryDeleteKvietaDirectory(
-                localDataPath,
-                path => IsSafeLocalDataDirectory(path, userSid),
-                failedPaths);
-            TryDeleteKvietaDirectory(
                 ProtectionServiceManager.ProtectionDataDirectory,
-                IsSafeProtectionDataDirectory,
+                path =>
+                {
+                    if (!IsSafeProtectionDataDirectory(path)) return false;
+                    if (Directory.Exists(path)) WindowsProtectedDirectory.Verify(path);
+                    return true;
+                },
                 failedPaths);
         }
 
@@ -107,14 +117,13 @@ public static class UninstallDataCleaner
         Func<string, bool> safetyCheck,
         ICollection<string> failedPaths)
     {
-        if (!safetyCheck(path))
-        {
-            failedPaths.Add(path);
-            return;
-        }
-
         try
         {
+            if (!safetyCheck(path))
+            {
+                failedPaths.Add(path);
+                return;
+            }
             if (Directory.Exists(path))
             {
                 Directory.Delete(path, recursive: true);

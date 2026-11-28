@@ -6,7 +6,7 @@ internal static class LocalNetworkTimeoutChecks
 {
     public static async Task RunAsync()
     {
-        await using var endpoint = LocalManagerDeviceEnrollmentEndpoint.Start(_ => Task.FromResult(false), DateTimeOffset.UtcNow);
+        await using var endpoint = LocalManagerDeviceEnrollmentEndpoint.StartForLoopbackTest(_ => Task.FromResult(false), DateTimeOffset.UtcNow);
         using var stalled = new TcpClient();
         await stalled.ConnectAsync(endpoint.PairingUri.Host, endpoint.PairingUri.Port);
         await stalled.GetStream().WriteAsync(Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: "));

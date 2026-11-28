@@ -96,6 +96,10 @@ public sealed class JsonSettingsStore
             ? Task.FromException<ControlSettings>(new InvalidOperationException("Salt okunur ayar deposu değiştirilemez."))
             : _file.RestoreBackupAsync(cancellationToken);
 
+    public static ControlSettings DeserializeSnapshot(ReadOnlySpan<byte> content) =>
+        JsonSerializer.Deserialize<ControlSettings>(content, JsonOptions) ??
+        throw new InvalidDataException("The settings snapshot is empty.");
+
     private static ResilientJsonFile<ControlSettings> CreateFile(string path) => new(
         path,
         JsonOptions,
@@ -123,6 +127,13 @@ public sealed class JsonSettingsStore
 
             settings.SchemaVersion = 10;
             changed |= NormalizePersonalProtection(settings);
+            if (settings.Mode == UsageMode.Personal &&
+                settings.PersonalProtectionLevel == PersonalProtectionLevel.Balanced &&
+                string.IsNullOrWhiteSpace(settings.EnforcementTimeZoneId))
+            {
+                settings.EnforcementTimeZoneId = TimeZoneInfo.Local.Id;
+                changed = true;
+            }
             changed |= NormalizeLimitAction(settings);
             if (settings.PendingChange?.TargetSettings is { } target && target.SchemaVersion < 10)
             {

@@ -38,7 +38,7 @@ public partial class RecoveryCenterWindow : Window
         bool english = Kvieta.App.Services.LocalizationService.CurrentLanguage == Kvieta.Core.Models.LanguagePreference.English;
         ExportReportButton.Content = english ? "Diagnostics report" : "Tanılama raporu";
         ApplicationHealthLabel.Text = english ? "APPLICATION" : "UYGULAMA";
-        InstallerHealthLabel.Text = "INSTALLER";
+        InstallerHealthLabel.Text = english ? "INSTALLER" : "KURULUM";
         GuardianHealthLabel.Text = "GUARDIAN";
         DataHealthLabel.Text = english ? "LOCAL DATA" : "YEREL VERİ";
         Loaded += (_, _) => FitToWorkingArea();

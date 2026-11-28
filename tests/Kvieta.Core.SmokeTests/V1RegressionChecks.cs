@@ -48,6 +48,34 @@ internal static class V1RegressionChecks
         engine.GetSnapshot(now.AddDays(1));
         Check(ledger.RemoteLockActive, "Midnight removed Family lock.");
 
+        var policyTime = new DateTimeOffset(2026, 1, 14, 18, 0, 0, TimeSpan.Zero);
+        var policyDay = DateOnly.FromDateTime(policyTime.DateTime);
+        family.EnforcementTimeZoneId = TimeZoneInfo.Utc.Id;
+        var pinnedLedger = new UsageLedger { LocalDay = policyDay, UsedSeconds = 780 };
+        var pinnedEngine = new SessionEngine(family, pinnedLedger, policyTime);
+        pinnedEngine.GetSnapshot(policyTime.ToOffset(TimeSpan.FromHours(10)));
+        Check(pinnedLedger.LocalDay == policyDay && pinnedLedger.UsedSeconds == 780,
+            "The Windows time-zone display changed the protected schedule day.");
+
+        var guarded = new ControlSettings
+        {
+            SetupCompleted = true,
+            Mode = UsageMode.Personal,
+            PersonalProtectionLevel = PersonalProtectionLevel.Protected,
+            AdminPin = AdminPinService.CreateInternalCredential()
+        };
+        var insights = Copy(guarded);
+        insights.Mode = UsageMode.Insights;
+        Check(SettingsPolicyComparer.HasRelaxation(guarded, insights), "Insights must follow the Personal change delay.");
+        var queuedInsights = Copy(guarded);
+        queuedInsights.PendingChange = new PendingPolicyChange { TargetSettings = insights };
+        Check(ProtectionPolicyChannel.ValidatePersonalPolicyUpdate(guarded, queuedInsights, now) &&
+            queuedInsights.PendingChange.ApplyAfterUtc == now.AddMinutes(guarded.PersonalChangeDelayMinutes),
+            "Guardian did not set the effective deadline for a queued mode change.");
+        ControlSettings publicPersonal = ProtectionPolicyChannel.CreatePublicPolicy(guarded);
+        Check(publicPersonal.AdminPin.IsPublicMarker && publicPersonal.AdminPin.HashBase64 != guarded.AdminPin.HashBase64,
+            "The guarded Personal settings view contains its enrollment credential.");
+
         var current = new ControlSettings { Mode = UsageMode.Personal, WebGuardEnabled = true, SafeSearchEnforced = true, BlockShortFormVideo = true, BlockedWebDomains = ["example.com"] };
         foreach (Action<ControlSettings> change in new Action<ControlSettings>[] {
             s => s.WebGuardEnabled = false, s => s.SafeSearchEnforced = false,
@@ -73,6 +101,9 @@ internal static class V1RegressionChecks
         Check(!WebAddressPolicy.IsShortVideo("https://youtube.com/shortstory"), "Path boundary ignored.");
         Check(!WebAddressPolicy.IsShortVideo("y"), "Typed address prefix caused a short-video match.");
         Check(!WebAddressPolicy.IsShortVideo("https://youtube.com/watch?v=123"), "Normal YouTube video treated as Shorts.");
+        Check(WebAddressPolicy.MatchesDomain("example.org/search?q=https://elsewhere.test", "example.org"),
+            "An absolute URL in the query obscured the browser address host.");
+        Check(WebAddressPolicy.Parse("ftp://example.org") is null, "An explicit non-web scheme was accepted.");
         Check(!WebAddressPolicy.IsShortVideo("https://youtube.com.example.org/shorts/123"), "Unrelated host treated as YouTube.");
         Check(WebAddressPolicy.BrowserStartPage("chrome") == "chrome://newtab/", "Chrome start page is not native.");
         Check(WebAddressPolicy.BrowserStartPage("msedge") == "edge://newtab/", "Edge start page is not native.");

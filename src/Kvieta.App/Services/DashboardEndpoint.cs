@@ -110,7 +110,9 @@ public sealed class DashboardEndpoint : IAsyncDisposable
         return b.Length == 4 && (b[0] == 10 || b[0] == 192 && b[1] == 168 || b[0] == 172 && b[1] is >= 16 and <= 31);
     }
 
-    public static async Task<DashboardEndpoint> StartAsync(string path, Func<Task<object>> snapshot, IPAddress? address = null, int port = 24882)
+    internal const int LocalPort = 24882;
+
+    public static async Task<DashboardEndpoint> StartAsync(string path, Func<Task<object>> snapshot, IPAddress? address = null, int port = LocalPort)
     {
         DashboardEndpoint endpoint = new(path, snapshot);
         try
@@ -296,8 +298,8 @@ public sealed class DashboardEndpoint : IAsyncDisposable
     public async Task FlushRevocationsAsync()
     {
         RelayCredentials[] pending;
-        lock (_gate) pending = _store.RevokedRelays ?? [];
-        foreach (RelayCredentials relay in pending) await DashboardRelay.RevokeAsync(relay, CancellationToken.None);
+        lock (_gate) pending = DashboardRelay.WithoutAcknowledgedRevocations(_path, _store).RevokedRelays ?? [];
+        foreach (RelayCredentials relay in pending) await DashboardRelay.RevokeAsync(relay, CancellationToken.None, _path);
     }
 
     private string Authenticate(DashboardProof? proof)
@@ -336,7 +338,7 @@ public sealed class DashboardEndpoint : IAsyncDisposable
     private void Save(DashboardStore value)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        byte[] plain = JsonSerializer.SerializeToUtf8Bytes(value);
+        byte[] plain = JsonSerializer.SerializeToUtf8Bytes(DashboardRelay.WithoutAcknowledgedRevocations(_path, value));
         string temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {

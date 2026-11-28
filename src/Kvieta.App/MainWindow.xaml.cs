@@ -1120,7 +1120,7 @@ public partial class MainWindow : Window
                         TaskCompletionSource<bool> enrollmentResult = new(
                             TaskCreationOptions.RunContinuationsAsynchronously);
                         await using LocalManagerDeviceEnrollmentEndpoint endpoint =
-                            LocalManagerDeviceEnrollmentEndpoint.Start(
+                            await LocalManagerDeviceEnrollmentEndpoint.StartAsync(
                                 async request =>
                                 {
                                     bool accepted = await ProtectionPolicyChannel.EnrollManagerDeviceAsync(
@@ -1150,8 +1150,8 @@ public partial class MainWindow : Window
                         System.Windows.MessageBox.Show(
                             owner,
                             LocalizationService.CurrentLanguage == LanguagePreference.English
-                                ? $"Could not start local pairing server: {exception.Message}"
-                                : $"Yerel eşleştirme sunucusu başlatılamadı: {exception.Message}",
+                                ? $"Could not start secure phone pairing: {exception.Message}"
+                                : $"Güvenli telefon eşleştirmesi başlatılamadı: {exception.Message}",
                             "Kvieta",
                             MessageBoxButton.OK,
                             MessageBoxImage.Error);
@@ -1196,13 +1196,16 @@ public partial class MainWindow : Window
 
         try
         {
-            await _viewModel.RestoreLastKnownGoodSettingsAsync();
-            if (ProtectionServiceManager.GetState() == ProtectionServiceState.Running &&
-                (string.IsNullOrWhiteSpace(authorizationPin) ||
-                 !await ProtectionPolicyChannel.SyncAsync(_viewModel.ExportSettingsJson(), authorizationPin)))
+            if (File.Exists(ProtectionServiceManager.ProtectedSettingsPath))
             {
-                await RestoreAuthoritativeProtectedPolicyAsync();
-                return;
+                ControlSettings restored = await new JsonSettingsStore(
+                    ProtectionServiceManager.ProtectedSettingsPath, readOnly: true).LoadAsync();
+                await _viewModel.RestoreSettingsAsync(restored);
+                await _viewModel.MarkTodayRhythmExcusedAsync();
+            }
+            else
+            {
+                await _viewModel.RestoreLastKnownGoodSettingsAsync();
             }
 
             _managementPin = authorizationPin;
@@ -1348,7 +1351,7 @@ public partial class MainWindow : Window
         RefreshProtectionStatus();
     }
 
-    private async Task<bool> SyncProtectedPolicyAsync(AdminCredential? guardedAuthorizationCredential = null)
+    private async Task<bool> SyncProtectedPolicyAsync()
     {
         if (!_viewModel.IsGuardianRequired ||
             ProtectionServiceManager.GetState() != ProtectionServiceState.Running)
@@ -1356,13 +1359,11 @@ public partial class MainWindow : Window
             return true;
         }
 
-        if (guardedAuthorizationCredential is not null ||
-            _viewModel.IsPersonalMode &&
+        if (_viewModel.IsPersonalMode &&
                    _viewModel.PersonalProtectionLevel == PersonalProtectionLevel.Protected)
         {
             bool guardedSynced = await ProtectionPolicyChannel.SyncGuardedPersonalAsync(
-                _viewModel.ExportSettingsJson(),
-                guardedAuthorizationCredential ?? _viewModel.CreateSettingsSnapshot().AdminPin);
+                _viewModel.ExportSettingsJson());
             if (!guardedSynced)
             {
                 await RestoreAuthoritativeProtectedPolicyAsync();
@@ -1798,17 +1799,26 @@ public partial class MainWindow : Window
             return true;
         }
 
-        if (ProtectionServiceManager.GetState() == ProtectionServiceState.Running)
+        bool switchingGuardedPersonalToFamily = rollbackSettings.Mode == UsageMode.Personal &&
+            rollbackSettings.RequiresGuardian && _viewModel.IsFamilyMode;
+        if (ProtectionServiceManager.GetState() == ProtectionServiceState.Running && !switchingGuardedPersonalToFamily)
         {
             return true;
         }
 
-        bool installed = await ProtectionServiceManager.RunElevatedInstallerAsync(install: true);
+        bool installed = await ProtectionServiceManager.RunElevatedInstallerAsync(install: true,
+            replacementCredential: switchingGuardedPersonalToFamily ? _viewModel.CreateSettingsSnapshot().AdminPin : null);
         RefreshProtectionStatus();
         if (installed && ProtectionServiceManager.GetState() == ProtectionServiceState.Running)
         {
             _viewModel.StatusMessage = LocalizationService.Get("ProtectionActive");
             return true;
+        }
+
+        if (switchingGuardedPersonalToFamily && ProtectionServiceManager.GetState() == ProtectionServiceState.Running)
+        {
+            await RestoreAuthoritativeProtectedPolicyAsync();
+            return false;
         }
 
         if (rollbackSettings.RequiresGuardian)

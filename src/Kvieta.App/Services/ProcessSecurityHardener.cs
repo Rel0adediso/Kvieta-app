@@ -1,6 +1,6 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Security.Principal;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace Kvieta.App.Services;
 
@@ -23,8 +23,31 @@ public static class ProcessSecurityHardener
     // (A;;GA;;;SY) -> Allow SYSTEM Generic All
     // (A;;GA;;;BA) -> Allow Builtin Administrators Generic All
     // (D;;0x000C0829;;;WD) -> Deny Terminate/Suspend/VM_Write/WriteDAC to Everyone
-    // (A;;0x00121410;;;WD) -> Allow Read/Query/Synchronize to Everyone
-    private const string HardenedProcessSddl = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(D;;0x000C0829;;;WD)(A;;0x00121410;;;WD)";
+    // (A;;0x00121400;;;WD) -> Allow Query/Synchronize and READ_CONTROL to Everyone
+    private const string HardenedProcessSddl = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(D;;0x000C0829;;;WD)(A;;0x00121400;;;WD)";
+
+    internal static nint CreateGuardianLaunchDescriptor(bool thread)
+    {
+        string queryRights = thread ? "0x00120800" : "0x00121400";
+        string descriptor = $"O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;{queryRights};;;WD)";
+        return ConvertStringSecurityDescriptorToSecurityDescriptor(descriptor, SDDL_REVISION_1, out nint result, out _)
+            ? result
+            : throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
+
+    internal static void FreeLaunchDescriptor(nint descriptor)
+    {
+        if (descriptor != 0) _ = LocalFree(descriptor);
+    }
+
+    internal static string? TryGetExecutablePath(int processId)
+    {
+        using SafeProcessHandle handle = OpenProcess(0x1000, false, processId);
+        if (handle.IsInvalid) return null;
+        StringBuilder path = new(32768);
+        uint length = (uint)path.Capacity;
+        return QueryFullProcessImageName(handle, 0, path, ref length) ? path.ToString() : null;
+    }
 
     public static bool ProtectCurrentProcess()
     {
@@ -80,8 +103,15 @@ public static class ProcessSecurityHardener
         IntPtr securityDescriptor);
 
     [DllImport("kernel32.dll")]
-    private static extern IntPtr GetCurrentProcess();
+    internal static extern IntPtr GetCurrentProcess();
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr LocalFree(IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(uint access, bool inheritHandle, int processId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageName(SafeProcessHandle process, uint flags, StringBuilder path, ref uint length);
 }

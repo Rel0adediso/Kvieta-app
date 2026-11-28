@@ -29,13 +29,13 @@ public partial class ManagerDeviceWindow : Window
         bool english = LocalizationService.CurrentLanguage == LanguagePreference.English;
         TitleText.Text = english ? "Manager device" : "Yönetici cihazı";
         DescriptionText.Text = english
-            ? "Enroll one trusted phone for PIN recovery through a local page opened from the QR code."
-            : "PIN kurtarma için QR kodundan açılan yerel sayfayla tek bir güvenilir telefon kaydet.";
+            ? "Enroll one trusted phone for PIN recovery through the secure page opened by the QR code."
+            : "PIN kurtarma için QR kodundan açılan güvenli sayfayla tek bir güvenilir telefon kaydet.";
         CurrentDeviceLabel.Text = english ? "ACTIVE DEVICE" : "AKTİF CİHAZ";
         NoDeviceTitle.Text = english ? "No trusted phone paired" : "Henüz güvenilir telefon yok";
         NoDeviceDescription.Text = english
-            ? "Choose Pair with QR. Keep the computer and phone on the same private Wi-Fi or local network."
-            : "QR ile eşleştire bas. Bilgisayar ve telefonu aynı özel Wi-Fi veya yerel ağda tut.";
+            ? "Pair with QR while both devices are online. Phones paired through an older link need to be paired again."
+            : "İki cihaz da internete bağlıyken QR ile eşleştir. Eski bağlantıyla eşleştirilen telefonları yeniden eşleştir.";
         CloseButton.Content = english ? "Close" : "Kapat";
         RevokeButton.Content = english ? "Revoke device" : "Cihazı iptal et";
         TransferButton.Content = english ? "Transfer with QR" : "QR ile aktar";
@@ -114,7 +114,7 @@ public partial class ManagerDeviceWindow : Window
             ManagerDeviceApprovalWindow? approvalWindow = null;
             TaskCompletionSource<bool> transferResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await using LocalManagerDeviceTransferEndpoint endpoint =
-                LocalManagerDeviceTransferEndpoint.Start(
+                await LocalManagerDeviceTransferEndpoint.StartAsync(
                     _current,
                     async request =>
                     {
@@ -127,11 +127,12 @@ public partial class ManagerDeviceWindow : Window
             approvalWindow = new ManagerDeviceApprovalWindow(
                 endpoint.TransferUri,
                 endpoint.ExpiresAtUtc,
-                verificationCode: endpoint.VerificationCode,
                 transfer: true)
             {
                 Owner = this
             };
+            approvalWindow.ConfigureTransferConfirmation(endpoint.ConfirmProposal);
+            endpoint.ProposalReceived += approvalWindow.ShowEnrollmentProposal;
             bool acceptedByDialog = approvalWindow.ShowDialog() == true;
             if (acceptedByDialog || transferResult.Task.IsCompletedSuccessfully && transferResult.Task.Result)
             {
@@ -168,8 +169,8 @@ public partial class ManagerDeviceWindow : Window
         catch (Exception exception)
         {
             ShowError(
-                $"Yerel ağ eşleştirmesi başlatılamadı: {exception.Message}",
-                $"Local-network pairing could not be started: {exception.Message}");
+                $"Güvenli telefon eşleştirmesi başlatılamadı: {exception.Message}",
+                $"Secure phone pairing could not be started: {exception.Message}");
         }
         finally
         {

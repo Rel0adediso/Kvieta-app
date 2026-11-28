@@ -3,7 +3,7 @@ param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string]$Version = '7.0.1',
 
-    [string]$BuildRoot = $env:PUBLIC,
+    [string]$BuildRoot = [Environment]::GetFolderPath('CommonApplicationData'),
 
     [ValidatePattern('^[0-9A-Za-z][0-9A-Za-z.-]*$')]
     [string]$ReleaseLabel = 'v1.0.0',
@@ -40,8 +40,20 @@ if (-not (Test-Path -LiteralPath $dotnet)) {
 }
 
 # Native Windows cabinet tooling is not Unicode-safe for every temporary path.
-$cabinetTempDirectory = Join-Path $BuildRoot 'KvietaBuildTemp'
-$wixStagingDirectory = Join-Path $BuildRoot "KvietaBuildStaging\$artifactKind\$Version"
+. (Join-Path $PSScriptRoot 'new-private-build-directory.ps1')
+$privateBuild = New-PrivateBuildDirectory $BuildRoot
+$previousTemp = $env:TEMP
+$previousTmp = $env:TMP
+trap {
+    if ($privateBuild) {
+        $env:TEMP = $previousTemp
+        $env:TMP = $previousTmp
+        Remove-PrivateBuildDirectory $BuildRoot $privateBuild
+    }
+    break
+}
+$cabinetTempDirectory = Join-Path $privateBuild 'temp'
+$wixStagingDirectory = Join-Path $privateBuild $artifactKind
 $publishDirectory = Join-Path $wixStagingDirectory 'publish'
 $wixIntermediateDirectory = Join-Path $wixStagingDirectory 'obj\'
 $wixOutputDirectory = Join-Path $wixStagingDirectory 'installer\'
@@ -164,3 +176,6 @@ Write-Output "Setup SHA-256:  $($setupHash.Hash.ToLowerInvariant())"
 Write-Output "Test installer: $installer"
 Write-Output "SHA-256:      $($hash.Hash.ToLowerInvariant())"
 Write-Output "Manifest:      $manifestPath"
+$env:TEMP = $previousTemp
+$env:TMP = $previousTmp
+Remove-PrivateBuildDirectory $BuildRoot $privateBuild

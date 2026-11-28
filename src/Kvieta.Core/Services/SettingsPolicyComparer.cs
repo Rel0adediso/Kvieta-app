@@ -15,6 +15,13 @@ public static class SettingsPolicyComparer
         ArgumentNullException.ThrowIfNull(current);
         ArgumentNullException.ThrowIfNull(desired);
 
+        if (current.Mode != UsageMode.Insights && desired.Mode == UsageMode.Insights ||
+            current.LimitAction == LimitReachedAction.LockWindows && desired.LimitAction == LimitReachedAction.ShowBlockScreen ||
+            desired.DefaultDailyLimitMinutes > current.DefaultDailyLimitMinutes)
+        {
+            return true;
+        }
+
         if (current.WebGuardEnabled &&
             (!desired.WebGuardEnabled ||
              current.SafeSearchEnforced && !desired.SafeSearchEnforced ||
@@ -120,6 +127,19 @@ public static class SettingsPolicyComparer
             if (currentRule.Mode == AppRuleMode.Limited &&
                 desiredRule.Mode == AppRuleMode.Limited &&
                 desiredRule.DailyLimitMinutes > currentRule.DailyLimitMinutes)
+            {
+                return true;
+            }
+
+            if (currentRule.Mode != AppRuleMode.Unlimited &&
+                (currentRule.Id != desiredRule.Id ||
+                 currentRule.IncludeChildProcesses && !desiredRule.IncludeChildProcesses ||
+                 currentRule.RequireSha256 != desiredRule.RequireSha256 ||
+                 !string.Equals(currentRule.Sha256, desiredRule.Sha256, StringComparison.OrdinalIgnoreCase) ||
+                 !string.Equals(currentRule.OriginalFileName, desiredRule.OriginalFileName, StringComparison.OrdinalIgnoreCase) ||
+                 !string.Equals(currentRule.PublisherThumbprint, desiredRule.PublisherThumbprint, StringComparison.OrdinalIgnoreCase) ||
+                 !string.Equals(currentRule.PackageFamilyName, desiredRule.PackageFamilyName, StringComparison.OrdinalIgnoreCase) ||
+                 currentRule.LauncherExecutablePaths.Except(desiredRule.LauncherExecutablePaths, StringComparer.OrdinalIgnoreCase).Any()))
             {
                 return true;
             }

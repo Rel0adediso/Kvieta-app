@@ -1,6 +1,5 @@
 using System.IO;
 using System.Net;
-using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -15,7 +14,7 @@ internal sealed record LocalNetworkHttpResponse(
     string? TextPayload = null,
     string ContentType = "application/json; charset=utf-8");
 
-internal sealed class LocalNetworkHttpServer : IAsyncDisposable
+internal sealed class LocalNetworkHttpServer : IManagerDeviceEndpointServer
 {
     internal const int FirstCompanionPort = 24873;
     internal const int LastCompanionPort = 24882;
@@ -46,11 +45,11 @@ internal sealed class LocalNetworkHttpServer : IAsyncDisposable
         Func<LocalNetworkHttpRequest, CancellationToken, Task<LocalNetworkHttpResponse>> handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        IPAddress advertisedAddress = GetLocalIpv4Address();
+        IPAddress advertisedAddress = IPAddress.Loopback;
         SocketException? lastError = null;
         for (int port = FirstCompanionPort; port <= LastCompanionPort; port++)
         {
-            TcpListener listener = new(IPAddress.Any, port)
+            TcpListener listener = new(IPAddress.Loopback, port)
             {
                 ExclusiveAddressUse = true
             };
@@ -70,6 +69,8 @@ internal sealed class LocalNetworkHttpServer : IAsyncDisposable
             $"Kvieta local pairing ports {FirstCompanionPort}-{LastCompanionPort} are unavailable.",
             lastError);
     }
+
+    public Uri GetBrowserUri(string routeToken) => new($"http://{Address}:{Port}/{routeToken}/");
 
     public void Stop()
     {
@@ -239,81 +240,6 @@ internal sealed class LocalNetworkHttpServer : IAsyncDisposable
             "Connection: close\r\n\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(headers), cancellationToken);
         if (payload.Length > 0) await stream.WriteAsync(payload, cancellationToken);
-    }
-
-    private static IPAddress GetLocalIpv4Address()
-    {
-        IPAddress? address = NetworkInterface.GetAllNetworkInterfaces()
-            .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up &&
-                adapter.NetworkInterfaceType is not NetworkInterfaceType.Loopback and
-                    not NetworkInterfaceType.Tunnel)
-            .Select(adapter => new
-            {
-                Adapter = adapter,
-                Properties = adapter.GetIPProperties(),
-                IsVirtual = adapter.Description.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
-                            adapter.Description.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase) ||
-                            adapter.Description.Contains("WSL", StringComparison.OrdinalIgnoreCase) ||
-                            adapter.Name.Contains("vEthernet", StringComparison.OrdinalIgnoreCase)
-            })
-            .OrderBy(item => item.IsVirtual ? 1 : 0)
-            .ThenByDescending(item => item.Properties.GatewayAddresses.Any(gateway =>
-                gateway.Address.AddressFamily == AddressFamily.InterNetwork &&
-                !gateway.Address.Equals(IPAddress.Any)))
-            .ThenByDescending(item => item.Adapter.Speed)
-            .SelectMany(item => item.Properties.UnicastAddresses)
-            .Select(item => item.Address)
-            .Where(item => item.AddressFamily == AddressFamily.InterNetwork && IsUsableLanAddress(item))
-            .OrderByDescending(IsPrivate)
-            .FirstOrDefault();
-
-        if (address is not null)
-        {
-            return address;
-        }
-
-        IPAddress? routeAddress = TryGetRouteSelectedIpv4Address();
-        if (routeAddress is not null && IsUsableLanAddress(routeAddress))
-        {
-            return routeAddress;
-        }
-
-        throw new InvalidOperationException(
-            "No LAN IPv4 address is available. Connect this computer to the same private Wi-Fi or local network as the phone.");
-    }
-
-    private static IPAddress? TryGetRouteSelectedIpv4Address()
-    {
-        try
-        {
-            using Socket socket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            socket.Connect("1.1.1.1", 53);
-            return (socket.LocalEndPoint as IPEndPoint)?.Address;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static bool IsUsableLanAddress(IPAddress address)
-    {
-        if (address.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(address))
-        {
-            return false;
-        }
-
-        byte[] bytes = address.GetAddressBytes();
-        return bytes[0] is not (0 or >= 224) &&
-            !(bytes[0] == 169 && bytes[1] == 254);
-    }
-
-    private static bool IsPrivate(IPAddress address)
-    {
-        byte[] bytes = address.GetAddressBytes();
-        return bytes[0] == 10 ||
-            bytes[0] == 192 && bytes[1] == 168 ||
-            bytes[0] == 172 && bytes[1] is >= 16 and <= 31;
     }
 
     public async ValueTask DisposeAsync()

@@ -39,8 +39,71 @@ function Assert-TrustedScriptSignature([string]$Path, [string]$TrustedSigner) {
 }
 
 function Get-VerifiedRelease([string]$Path, [string]$TrustedSigner) {
-    Assert-TrustedScriptSignature $verifyScript $TrustedSigner
-    return & $verifyScript -ManifestPath $Path -TrustedSignerThumbprint $TrustedSigner
+    $locked = [IO.File]::Open($verifyScript, 'Open', 'Read', 'Read')
+    try {
+        Assert-TrustedScriptSignature $verifyScript $TrustedSigner
+        return & $verifyScript -ManifestPath $Path -TrustedSignerThumbprint $TrustedSigner
+    }
+    finally {
+        $locked.Dispose()
+    }
+}
+
+function Initialize-AdministratorDirectory([string]$Path) {
+    $administrators = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    $directory = [IO.DirectoryInfo]::new($Path)
+    if (-not $directory.Exists) {
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetOwner($administrators)
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($sid in @($administrators, $system)) {
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                $sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+        }
+        if ($PSVersionTable.PSEdition -eq 'Desktop') { $directory.Create($acl) }
+        else { [IO.FileSystemAclExtensions]::Create($directory, $acl) }
+    }
+
+    $directory.Refresh()
+    if (-not $directory.Exists -or $directory.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        throw "Unsafe Kvieta update directory: $Path"
+    }
+    $acl = Get-Acl -LiteralPath $Path
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier])
+    $writes = [Security.AccessControl.FileSystemRights]'Write, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+    if ($owner -ne $administrators -and $owner -ne $system) {
+        throw "Untrusted owner on Kvieta update directory: $Path"
+    }
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Allow' -and ($rule.FileSystemRights -band $writes) -ne 0 -and
+            $rule.IdentityReference -ne $administrators -and $rule.IdentityReference -ne $system) {
+            throw "Untrusted write access on Kvieta update directory: $Path"
+        }
+    }
+}
+
+function Copy-VerifiedPackage($Release, [string]$Destination, [string]$TrustedSigner) {
+    $source = [IO.File]::Open($Release.PackagePath, 'Open', 'Read', 'Read')
+    try {
+        if ($source.Length -ne $Release.SizeBytes) { throw 'The verified package size changed.' }
+        $output = [IO.File]::Open($Destination, 'CreateNew', 'Write', 'None')
+        try { $source.CopyTo($output) }
+        finally { $output.Dispose() }
+    }
+    finally {
+        $source.Dispose()
+    }
+
+    if ((Get-FileHash -LiteralPath $Destination).Hash -ne $Release.Sha256) {
+        throw 'The staged package does not match the verified release hash.'
+    }
+    $signature = Get-AuthenticodeSignature -LiteralPath $Destination
+    if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate -or
+        (Get-NormalizedThumbprint $signature.SignerCertificate.Thumbprint) -ne $TrustedSigner) {
+        throw 'The staged MSI does not have the trusted Kvieta signature.'
+    }
+    $Release.PackagePath = $Destination
 }
 
 function Get-InstalledKvieta {
@@ -86,9 +149,9 @@ function Test-KvietaHealth([version]$ExpectedVersion) {
 }
 
 function Invoke-Msi([string]$Action, [string]$Target, [string]$LogName, [string[]]$Properties = @()) {
-    $logDirectory = Join-Path $env:ProgramData 'Kvieta\UpdateLogs'
-    New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
-    $logPath = Join-Path $logDirectory $LogName
+    $logDirectory = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'Kvieta-UpdateLogs'
+    Initialize-AdministratorDirectory $logDirectory
+    $logPath = Join-Path $logDirectory "$([guid]::NewGuid().ToString('N'))-$LogName"
     $propertyText = if ($Properties.Count -eq 0) { '' } else { ' ' + ($Properties -join ' ') }
     $arguments = "$Action `"$Target`"$propertyText /qn /norestart /l*v `"$logPath`""
     $process = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" `
@@ -158,13 +221,18 @@ if (-not (Test-Administrator)) {
         $startArguments += ' -ForceRollbackForTesting'
     }
 
+    $lockedUpdater = [IO.File]::Open($PSCommandPath, 'Open', 'Read', 'Read')
     try {
+        Assert-TrustedScriptSignature $PSCommandPath $trustedSigner
         $elevated = Start-Process -FilePath $hostPath -ArgumentList $startArguments `
             -Verb RunAs -WindowStyle Hidden -Wait -PassThru
         exit $elevated.ExitCode
     }
     catch [System.ComponentModel.Win32Exception] {
         throw 'The update was cancelled before administrator approval.'
+    }
+    finally {
+        $lockedUpdater.Dispose()
     }
 }
 
@@ -200,39 +268,56 @@ if ($null -ne $installedBefore) {
     }
 }
 
-$updateProperties = if ($keepDesktopShortcut) { @('ADDLOCAL=MainFeature,DesktopShortcutFeature') } else { @() }
-$updateExitCode = Invoke-Msi '/i' $targetRelease.PackagePath "update-$targetVersion.log" $updateProperties
-$targetHealthy = $updateExitCode -eq 0 -and
-    -not $ForceRollbackForTesting -and
-    (Test-KvietaHealth $targetVersion)
-if ($targetHealthy) {
+$stageParent = [Environment]::GetFolderPath('ProgramFiles')
+$stagePath = Join-Path $stageParent "Kvieta-Update-$([guid]::NewGuid().ToString('N'))"
+Initialize-AdministratorDirectory $stagePath
+try {
+    Copy-VerifiedPackage $targetRelease (Join-Path $stagePath ([IO.Path]::GetFileName($targetRelease.PackagePath))) $trustedSigner
+    if ($null -ne $rollbackRelease) {
+        Copy-VerifiedPackage $rollbackRelease (Join-Path $stagePath ([IO.Path]::GetFileName($rollbackRelease.PackagePath))) $trustedSigner
+    }
+    $updateProperties = if ($keepDesktopShortcut) { @('ADDLOCAL=MainFeature,DesktopShortcutFeature') } else { @() }
+    $updateExitCode = Invoke-Msi '/i' $targetRelease.PackagePath "update-$targetVersion.log" $updateProperties
+    $targetHealthy = $updateExitCode -eq 0 -and
+        -not $ForceRollbackForTesting -and
+        (Test-KvietaHealth $targetVersion)
+    if ($targetHealthy) {
+        [pscustomobject]@{
+            Status = 'Updated'
+            PreviousVersion = if ($null -eq $installedBefore) { $null } else { $installedBefore.Version.ToString() }
+            InstalledVersion = $targetVersion.ToString()
+        }
+        exit 0
+    }
+
+    if ($null -eq $installedBefore) {
+        $failedInstall = Get-InstalledKvieta
+        if ($null -ne $failedInstall) {
+            $null = Invoke-Msi '/x' $failedInstall.ProductCode "failed-install-remove-$($failedInstall.Version).log"
+        }
+        throw "Kvieta $targetVersion failed its post-install health check (MSI $updateExitCode)."
+    }
+
+    if (Test-KvietaHealth $installedBefore.Version) {
+        throw "Kvieta $targetVersion was not installed; version $($installedBefore.Version) remains healthy (MSI $updateExitCode)."
+    }
+
+    Invoke-Rollback $rollbackRelease $installedBefore.Version $keepDesktopShortcut
     [pscustomobject]@{
-        Status = 'Updated'
-        PreviousVersion = if ($null -eq $installedBefore) { $null } else { $installedBefore.Version.ToString() }
-        InstalledVersion = $targetVersion.ToString()
+        Status = 'RolledBack'
+        FailedVersion = $targetVersion.ToString()
+        RestoredVersion = $installedBefore.Version.ToString()
     }
-    exit 0
-}
 
-if ($null -eq $installedBefore) {
-    $failedInstall = Get-InstalledKvieta
-    if ($null -ne $failedInstall) {
-        $null = Invoke-Msi '/x' $failedInstall.ProductCode "failed-install-remove-$($failedInstall.Version).log"
+    if (-not $ForceRollbackForTesting) {
+        throw "Kvieta $targetVersion failed its health check and $($installedBefore.Version) was restored."
     }
-    throw "Kvieta $targetVersion failed its post-install health check (MSI $updateExitCode)."
 }
-
-if (Test-KvietaHealth $installedBefore.Version) {
-    throw "Kvieta $targetVersion was not installed; version $($installedBefore.Version) remains healthy (MSI $updateExitCode)."
-}
-
-Invoke-Rollback $rollbackRelease $installedBefore.Version $keepDesktopShortcut
-[pscustomobject]@{
-    Status = 'RolledBack'
-    FailedVersion = $targetVersion.ToString()
-    RestoredVersion = $installedBefore.Version.ToString()
-}
-
-if (-not $ForceRollbackForTesting) {
-    throw "Kvieta $targetVersion failed its health check and $($installedBefore.Version) was restored."
+finally {
+    $staged = Get-Item -LiteralPath $stagePath -ErrorAction SilentlyContinue
+    if ($null -ne $staged -and $staged.Parent.FullName -eq $stageParent -and
+        $staged.Name -match '^Kvieta-Update-[a-f0-9]{32}$' -and
+        -not $staged.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $staged.FullName -Recurse -Force
+    }
 }

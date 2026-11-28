@@ -26,6 +26,23 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: '11.25.0'
+
+      - name: Verify embedded companion bundle
+        shell: pwsh
+        run: |
+          pnpm --dir companion-web install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/verify-companion-bundle.ps1
+
       - name: Read release metadata
         id: metadata
         shell: pwsh

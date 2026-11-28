@@ -3,7 +3,7 @@ param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string]$Version = '7.0.1',
 
-    [string]$BuildRoot = $env:PUBLIC,
+    [string]$BuildRoot = [Environment]::GetFolderPath('CommonApplicationData'),
 
     [ValidatePattern('^[0-9A-Za-z][0-9A-Za-z.-]*$')]
     [string]$ReleaseLabel = 'v1.0.0',
@@ -42,8 +42,21 @@ if (-not (Test-Path -LiteralPath $dotnet)) {
 
 # makecab/smartcab can misread Turkish characters in the user TEMP path. Keep the
 # override local to this PowerShell process and use a writable ASCII path.
-$cabinetTempDirectory = Join-Path $BuildRoot 'KvietaBuildTemp'
-$wixStagingDirectory = Join-Path $BuildRoot "KvietaBuildStaging\release\$Version"
+. (Join-Path $PSScriptRoot 'new-private-build-directory.ps1')
+& (Join-Path $PSScriptRoot 'verify-companion-bundle.ps1')
+$privateBuild = New-PrivateBuildDirectory $BuildRoot
+$previousTemp = $env:TEMP
+$previousTmp = $env:TMP
+trap {
+    if ($privateBuild) {
+        $env:TEMP = $previousTemp
+        $env:TMP = $previousTmp
+        Remove-PrivateBuildDirectory $BuildRoot $privateBuild
+    }
+    break
+}
+$cabinetTempDirectory = Join-Path $privateBuild 'temp'
+$wixStagingDirectory = Join-Path $privateBuild 'release'
 $publishDirectory = Join-Path $wixStagingDirectory 'publish'
 $wixIntermediateDirectory = Join-Path $wixStagingDirectory 'obj\'
 $wixOutputDirectory = Join-Path $wixStagingDirectory 'installer\'
@@ -235,3 +248,6 @@ Write-Output "Installer: $installer"
 Write-Output "Setup:     $setup"
 Write-Output "SHA-256:  $checksumPath"
 Write-Output "Manifest: $manifestPath"
+$env:TEMP = $previousTemp
+$env:TMP = $previousTmp
+Remove-PrivateBuildDirectory $BuildRoot $privateBuild

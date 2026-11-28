@@ -60,10 +60,9 @@ public static class ProtectionPolicyChannel
 
     public static Task<bool> SyncGuardedPersonalAsync(
         string settingsJson,
-        AdminCredential credential,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(settingsJson) || !credential.IsConfigured)
+        if (string.IsNullOrWhiteSpace(settingsJson))
         {
             return Task.FromResult(false);
         }
@@ -71,9 +70,15 @@ public static class ProtectionPolicyChannel
         string settingsBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(settingsJson));
         return SendAuthenticatedRequestAsync(
             new PolicyRequest("sync-guarded", null, settingsBase64, null, null),
-            _ => Convert.FromBase64String(credential.HashBase64),
+            challenge => PersonalRequestKey(challenge.NonceBase64),
             cancellationToken);
     }
+
+    internal static Task<bool> SaveUsageStateAsync(UsageLedger ledger) =>
+        SendAuthenticatedRequestAsync(
+            new PolicyRequest("save-usage", null,
+                Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(GuardianUsageStateStore.Capture(ledger))), null, null),
+            challenge => PersonalRequestKey(challenge.NonceBase64), CancellationToken.None);
 
     public static Task<bool> ResetPinWithRecoveryCodeAsync(
         string recoveryCode,
@@ -217,11 +222,12 @@ public static class ProtectionPolicyChannel
             cancellationToken);
     }
 
-    public static Task<bool> AuthorizeMobilePolicyAsync(RelayCredentials? relay, string? pin, AdminCredential? personalCredential = null, CancellationToken cancellation = default)
+    public static Task<bool> AuthorizeMobilePolicyAsync(RelayCredentials? relay, string? pin, bool guardedPersonal, CancellationToken cancellation = default)
     {
         string authorization = JsonSerializer.Serialize(new MobilePolicyAuthorization(relay?.Client.Room ?? "", relay?.Client.Key ?? ""));
         return SendAuthenticatedRequestAsync(new PolicyRequest("mobile-authorize", pin, Convert.ToBase64String(Encoding.UTF8.GetBytes(authorization)), null, null),
-            challenge => personalCredential is not null ? Convert.FromBase64String(personalCredential.HashBase64) : AdminPinService.DeriveHash(pin ?? "", challenge.SaltBase64, challenge.Iterations), cancellation);
+            challenge => guardedPersonal ? PersonalRequestKey(challenge.NonceBase64) :
+                AdminPinService.DeriveHash(pin ?? "", challenge.SaltBase64, challenge.Iterations), cancellation);
     }
 
     public static Task<bool> ApplyMobilePolicyAsync(RelayCredentials relay, MobileTimeDecision decision, CancellationToken cancellation = default) =>
@@ -233,7 +239,8 @@ public static class ProtectionPolicyChannel
     {
         try
         {
-            using NamedPipeClientStream client = new(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            using NamedPipeClientStream client = new(".", PipeName, PipeDirection.InOut,
+                PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
             using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             timeout.CancelAfter(TimeSpan.FromSeconds(3));
             await client.ConnectAsync(timeout.Token);
@@ -252,7 +259,8 @@ public static class ProtectionPolicyChannel
     {
         try
         {
-            using NamedPipeClientStream client = new(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            using NamedPipeClientStream client = new(".", PipeName, PipeDirection.InOut,
+                PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
             using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(12));
             await client.ConnectAsync(timeout.Token);
@@ -350,7 +358,7 @@ public static class ProtectionPolicyChannel
             MobileParentProof.PublicKey(enrollment.MobilePolicyPrivateKey));
         await writer.WriteLineAsync(JsonSerializer.Serialize(challenge).AsMemory(), requestTimeout.Token);
         string? line = await ReadBoundedLineAsync(reader, MaximumRequestCharacters, requestTimeout.Token);
-        if (line is null)
+        if (line is null || !IsEnrolledPipeUser(server, enrollment.UserSid))
         {
             await writer.WriteLineAsync("ERR".AsMemory(), requestTimeout.Token);
             return;
@@ -370,6 +378,27 @@ public static class ProtectionPolicyChannel
         {
             envelope = null;
             request = null;
+        }
+
+        ControlSettings currentPolicy = await new JsonSettingsStore(
+            ProtectionServiceManager.ProtectedSettingsPath, readOnly: true).LoadAsync(requestTimeout.Token);
+        bool guardedPersonal = IsGuardedPersonalPolicy(currentPolicy);
+        if (request?.Operation == "save-usage")
+        {
+            bool saved = currentPolicy.RequiresGuardian && envelope is not null &&
+                IsTrackedGuardianSession(server) && ValidateEnvelope(envelope, request, challengeNonce, enrollment) &&
+                TrySaveUsageState(enrollment, request.SettingsBase64);
+            await writer.WriteLineAsync((saved ? "OK" : "ERR").AsMemory(), requestTimeout.Token);
+            return;
+        }
+
+        if (request is not null &&
+            (guardedPersonal && request.Operation is not ("sync-guarded" or "mobile-authorize" or "mobile-command") ||
+             !guardedPersonal && (request.Operation == "sync-guarded" ||
+                 request.Operation == "mobile-authorize" && string.IsNullOrEmpty(request.Pin))))
+        {
+            await writer.WriteLineAsync("ERR".AsMemory(), requestTimeout.Token);
+            return;
         }
 
         AuthenticationThrottleState throttle = LoadThrottleState();
@@ -455,7 +484,7 @@ public static class ProtectionPolicyChannel
         }
 
         bool authenticated = guardedSync
-            ? IsGuardedPersonalPolicy(enrollment)
+            ? guardedPersonal
             : AdminPinService.Verify(request.Pin!, enrollment.AdminPin) ||
               enrollment.PreviousAdminPin is { IsConfigured: true } previousPin &&
               AdminPinService.Verify(request.Pin!, previousPin);
@@ -488,14 +517,22 @@ public static class ProtectionPolicyChannel
             return;
         }
 
-        bool remainsProtectedPersonal = candidate.Mode == UsageMode.Personal &&
-                                        candidate.PersonalProtectionLevel == PersonalProtectionLevel.Protected;
-        if (guardedSync &&
-            (!remainsProtectedPersonal && candidate.Mode != UsageMode.Family ||
-             remainsProtectedPersonal && !CredentialsEqual(enrollment.AdminPin, candidate.AdminPin)))
+        ProtectionServiceManager.SetPolicyTimeZone(candidate, currentPolicy.EnforcementTimeZoneId);
+        if (guardedSync)
         {
-            await writer.WriteLineAsync("ERR".AsMemory(), requestTimeout.Token);
-            return;
+            if (!ValidatePersonalPolicyUpdate(currentPolicy, candidate, DateTimeOffset.UtcNow))
+            {
+                await writer.WriteLineAsync("ERR".AsMemory(), requestTimeout.Token);
+                return;
+            }
+
+            candidate.AdminPin = enrollment.AdminPin;
+            candidate.RecoveryCodes = currentPolicy.RecoveryCodes;
+            if (candidate.PendingChange is { } pending)
+            {
+                pending.TargetSettings.AdminPin = enrollment.AdminPin;
+                pending.TargetSettings.RecoveryCodes = currentPolicy.RecoveryCodes;
+            }
         }
 
         if (candidate.AdminPin.IsPublicMarker)
@@ -515,16 +552,13 @@ public static class ProtectionPolicyChannel
         }
 
         byte[] protectedSettingsBytes = CreateProtectedPolicyBytes(candidate);
+        await WriteBytesAtomicallyAsync(ProtectionServiceManager.PolicyRecoveryBackupPath,
+            CreateProtectedPolicyBytes(currentPolicy), requestTimeout.Token);
         await WriteBytesAtomicallyAsync(
             ProtectionServiceManager.ProtectedSettingsPath,
             protectedSettingsBytes,
             requestTimeout.Token);
         ProtectionServiceManager.HardenProtectedPolicyAcl(enrollment.UserSid);
-        if (!string.IsNullOrWhiteSpace(enrollment.SettingsPath))
-        {
-            await WriteBytesAtomicallyAsync(enrollment.SettingsPath, protectedSettingsBytes, requestTimeout.Token);
-        }
-
         GuardianEnrollment updatedEnrollment = enrollment with
         {
             AdminPin = candidate.AdminPin,
@@ -540,16 +574,19 @@ public static class ProtectionPolicyChannel
         {
             if (request.SettingsBase64 is null) return false;
             byte[] bytes = Convert.FromBase64String(request.SettingsBase64);
+            ControlSettings current = await new JsonSettingsStore(
+                ProtectionServiceManager.ProtectedSettingsPath, readOnly: true).LoadAsync(cancellation);
+            bool guardedPersonal = IsGuardedPersonalPolicy(current);
             if (request.Operation == "mobile-authorize")
             {
-                if (!(IsGuardedPersonalPolicy(enrollment) && string.IsNullOrEmpty(request.Pin)) &&
+                if (!(guardedPersonal && string.IsNullOrEmpty(request.Pin)) &&
                     (string.IsNullOrEmpty(request.Pin) || !AdminPinService.Verify(request.Pin, enrollment.AdminPin))) return false;
                 var authorization = JsonSerializer.Deserialize<MobilePolicyAuthorization>(bytes);
                 if (authorization is null) return false;
                 bool revoke = authorization.Room.Length == 0 && authorization.Key.Length == 0;
                 if (!revoke && (!System.Text.RegularExpressions.Regex.IsMatch(authorization.Room, "^[a-f0-9]{64}$") || Convert.FromBase64String(authorization.Key).Length != 32)) return false;
                 string? privateKey = enrollment.MobilePolicyPrivateKey;
-                if (!revoke && privateKey is null && !IsGuardedPersonalPolicy(enrollment))
+                if (!revoke && privateKey is null && !guardedPersonal)
                 {
                     using RSA rsa = RSA.Create(2048);
                     byte[] key = rsa.ExportPkcs8PrivateKey();
@@ -576,7 +613,6 @@ public static class ProtectionPolicyChannel
             if (command is null || command.Room != enrollment.MobilePolicyRoom || !MobilePolicyCoordinator.IsPolicyAction(command.Decision.Action) ||
                 !MobileCommandJournal.IsFresh(command.Decision, DateTimeOffset.UtcNow)) return false;
             if (command.Decision.Sequence <= enrollment.MobilePolicySequence) return true;
-            ControlSettings current = await new JsonSettingsStore(ProtectionServiceManager.ProtectedSettingsPath, readOnly: true).LoadAsync(cancellation);
             if (current.Mode == UsageMode.Family)
             {
                 if (!MobileParentProof.Verify(enrollment.AdminPin, enrollment.MobilePolicyPrivateKey, command.Room, command.Decision))
@@ -592,7 +628,6 @@ public static class ProtectionPolicyChannel
             byte[] policy = CreateProtectedPolicyBytes(changed);
             await WriteBytesAtomicallyAsync(ProtectionServiceManager.ProtectedSettingsPath, policy, cancellation);
             ProtectionServiceManager.HardenProtectedPolicyAcl(enrollment.UserSid);
-            if (!string.IsNullOrWhiteSpace(enrollment.SettingsPath)) await WriteBytesAtomicallyAsync(enrollment.SettingsPath, policy, cancellation);
             await WriteEnrollmentAtomicallyAsync(enrollment with { MobilePolicySequence = command.Decision.Sequence }, cancellation);
             return true;
         }
@@ -647,10 +682,6 @@ public static class ProtectionPolicyChannel
             updatedSettings,
             cancellationToken);
         ProtectionServiceManager.HardenProtectedPolicyAcl(enrollment.UserSid);
-        if (!string.IsNullOrWhiteSpace(enrollment.SettingsPath))
-        {
-            await WriteBytesAtomicallyAsync(enrollment.SettingsPath, updatedSettings, cancellationToken);
-        }
         await WriteEnrollmentAtomicallyAsync(transition with { PreviousAdminPin = null }, cancellationToken);
         ResetAuthenticationThrottle();
         await auditLog.AppendAsync("recovery.pin-reset", "accepted", cancellationToken);
@@ -829,10 +860,6 @@ public static class ProtectionPolicyChannel
             updatedSettings,
             cancellationToken);
         ProtectionServiceManager.HardenProtectedPolicyAcl(guardianEnrollment.UserSid);
-        if (!string.IsNullOrWhiteSpace(guardianEnrollment.SettingsPath))
-        {
-            await WriteBytesAtomicallyAsync(guardianEnrollment.SettingsPath, updatedSettings, cancellationToken);
-        }
 
         await WriteEnrollmentAtomicallyAsync(transition with { PreviousAdminPin = null }, cancellationToken);
         ResetAuthenticationThrottle();
@@ -922,20 +949,20 @@ public static class ProtectionPolicyChannel
 
     private static bool IsGuardianServiceServer(NamedPipeClientStream client)
     {
+        return GetNamedPipeServerProcessId(client.SafePipeHandle, out uint pipeServerProcessId) &&
+            pipeServerProcessId != 0 && pipeServerProcessId == GetGuardianServiceProcessId();
+    }
+
+    internal static uint GetGuardianServiceProcessId()
+    {
         nint serviceManager = 0;
         nint service = 0;
         try
         {
-            if (!GetNamedPipeServerProcessId(client.SafePipeHandle, out uint pipeServerProcessId) ||
-                pipeServerProcessId == 0)
-            {
-                return false;
-            }
-
             serviceManager = OpenSCManager(null, null, ScManagerConnect);
             if (serviceManager == 0)
             {
-                return false;
+                return 0;
             }
 
             service = OpenService(
@@ -944,7 +971,7 @@ public static class ProtectionPolicyChannel
                 ServiceQueryStatus);
             if (service == 0)
             {
-                return false;
+                return 0;
             }
 
             ServiceStatusProcess status = new();
@@ -954,12 +981,13 @@ public static class ProtectionPolicyChannel
                     ref status,
                     Marshal.SizeOf<ServiceStatusProcess>(),
                     out _) &&
-                status.CurrentState == ServiceRunning &&
-                status.ProcessId == pipeServerProcessId;
+                status.CurrentState == ServiceRunning
+                ? status.ProcessId
+                : 0;
         }
         catch
         {
-            return false;
+            return 0;
         }
         finally
         {
@@ -1031,7 +1059,10 @@ public static class ProtectionPolicyChannel
         byte[] key;
         try
         {
-            key = request.Operation is "sync" or "sync-guarded" or "verify-pin" or
+            key = request.Operation is "sync-guarded" or "save-usage" ||
+                  request.Operation == "mobile-authorize" && string.IsNullOrEmpty(request.Pin)
+                ? PersonalRequestKey(challengeNonce)
+                : request.Operation is "sync" or "verify-pin" or
                 "manager-device-enroll" or "manager-device-revoke" or "manager-device-transfer" or
                 "admin-activity-begin" or "admin-activity-end" or "mobile-authorize"
                 ? Convert.FromBase64String(enrollment.AdminPin.HashBase64)
@@ -1086,21 +1117,41 @@ public static class ProtectionPolicyChannel
     public static bool CanAttemptDuringPinCooldown(string? operation) =>
         operation is "recovery-pin-reset" or "manager-device-pin-reset";
 
-    private static bool IsGuardedPersonalPolicy(GuardianEnrollment enrollment)
+    private static byte[] PersonalRequestKey(string nonce) =>
+        SHA256.HashData(Encoding.UTF8.GetBytes($"kvieta-guardian-personal-v1\n{nonce}"));
+
+    private static bool IsGuardedPersonalPolicy(ControlSettings settings) =>
+        settings.Mode == UsageMode.Personal && settings.PersonalProtectionLevel == PersonalProtectionLevel.Protected;
+
+    public static bool ValidatePersonalPolicyUpdate(ControlSettings current, ControlSettings candidate, DateTimeOffset now)
     {
-        try
-        {
-            ControlSettings? current = JsonSerializer.Deserialize<ControlSettings>(
-                File.ReadAllBytes(ProtectionServiceManager.ProtectedSettingsPath),
-                JsonOptions);
-            return current?.Mode == UsageMode.Personal &&
-                   current.PersonalProtectionLevel == PersonalProtectionLevel.Protected &&
-                    CredentialsEqual(enrollment.AdminPin, current.AdminPin);
-        }
-        catch
+        if (!IsGuardedPersonalPolicy(current) || !IsGuardedPersonalPolicy(candidate) ||
+            !candidate.SetupCompleted || candidate.SchemaVersion != current.SchemaVersion ||
+            SettingsPolicyComparer.HasRelaxation(current, candidate))
         {
             return false;
         }
+
+        if (candidate.PendingChange is not { } pending) return true;
+        if (pending.TargetSettings is not { } target || target.Mode is not (UsageMode.Personal or UsageMode.Insights) ||
+            target.PendingChange is not null || !target.SetupCompleted || target.SchemaVersion != current.SchemaVersion)
+        {
+            return false;
+        }
+
+        if (current.PendingChange is { } existing && pending.Id == existing.Id &&
+            !SettingsPolicyComparer.HasRelaxation(existing.TargetSettings, target))
+        {
+            pending.RequestedAtUtc = existing.RequestedAtUtc;
+            pending.ApplyAfterUtc = existing.ApplyAfterUtc;
+        }
+        else
+        {
+            pending.RequestedAtUtc = now;
+            pending.ApplyAfterUtc = now.AddMinutes(Math.Max(0, current.PersonalChangeDelayMinutes));
+        }
+
+        return true;
     }
 
     public static byte[] CreateProtectedPolicyBytes(ControlSettings settings)
@@ -1120,16 +1171,66 @@ public static class ProtectionPolicyChannel
     }
 
     private static bool ContainsUnredactedProtectedCredential(ControlSettings settings) =>
-        settings.Mode == UsageMode.Family && settings.AdminPin.IsConfigured && !settings.AdminPin.IsPublicMarker ||
+        settings.AdminPin.IsConfigured && !settings.AdminPin.IsPublicMarker ||
         settings.PendingChange?.TargetSettings is { } target && ContainsUnredactedProtectedCredential(target);
 
     private static void RedactProtectedCredential(ControlSettings settings)
     {
-        if (settings.Mode == UsageMode.Family && settings.AdminPin.IsConfigured && !settings.AdminPin.IsPublicMarker)
+        if (settings.AdminPin.IsConfigured && !settings.AdminPin.IsPublicMarker)
         {
             settings.AdminPin = AdminPinService.CreatePublicMarker(settings.AdminPin);
         }
         if (settings.PendingChange?.TargetSettings is { } target) RedactProtectedCredential(target);
+    }
+
+    private static bool IsEnrolledPipeUser(NamedPipeServerStream server, string enrolledSid)
+    {
+        try
+        {
+            bool matches = false;
+            server.RunAsClient(() =>
+            {
+                using WindowsIdentity? identity = WindowsIdentity.GetCurrent(ifImpersonating: true);
+                matches = string.Equals(identity?.User?.Value, enrolledSid, StringComparison.Ordinal);
+            });
+            return matches;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsTrackedGuardianSession(NamedPipeServerStream server)
+    {
+        try
+        {
+            GuardianProcessState? state = JsonSerializer.Deserialize<GuardianProcessState>(
+                File.ReadAllBytes(ProtectionServiceManager.ProcessStatePath));
+            if (state is null || !GetNamedPipeClientProcessId(server.SafePipeHandle, out uint clientId) ||
+                clientId != state.ProcessId) return false;
+
+            using Process client = Process.GetProcessById(state.ProcessId);
+            return client.SessionId == state.SessionId &&
+                client.StartTime.ToUniversalTime().Ticks == state.StartTimeUtcTicks;
+        }
+        catch { return false; }
+    }
+
+    private static bool TrySaveUsageState(GuardianEnrollment enrollment, string? encodedState)
+    {
+        if (string.IsNullOrWhiteSpace(encodedState)) return false;
+        try
+        {
+            UsageLedger? state = JsonSerializer.Deserialize<UsageLedger>(Convert.FromBase64String(encodedState));
+            if (state is null) return false;
+            GuardianUsageStateStore.Save(enrollment.UserSid, state);
+            return true;
+        }
+        catch (Exception exception) when (exception is FormatException or JsonException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static bool IsAuthorizedClient(NamedPipeServerStream server)
@@ -1141,14 +1242,8 @@ public static class ProtectionPolicyChannel
                 return false;
             }
 
-            using Process process = Process.GetProcessById(checked((int)processId));
-            string? path = process.MainModule?.FileName;
+            string? path = ProcessSecurityHardener.TryGetExecutablePath(checked((int)processId));
             if (string.IsNullOrWhiteSpace(path)) return false;
-            if (BuildInfo.IsDevelopmentBuild)
-            {
-                return string.Equals(Path.GetFileName(path), "Kvieta.exe", StringComparison.OrdinalIgnoreCase);
-            }
-
             if (!string.Equals(
                     Path.GetFullPath(path),
                     Path.GetFullPath(ProtectionServiceManager.InstalledExecutablePath),
@@ -1156,6 +1251,8 @@ public static class ProtectionPolicyChannel
             {
                 return false;
             }
+
+            if (BuildInfo.IsDevelopmentBuild) return true;
 
             string? pinnedThumbprint = ProtectionServiceManager.RegisteredSignerThumbprint;
             if (string.Equals(

@@ -20,15 +20,22 @@ internal static class ElevatedPackageInstaller
     internal const int GuardianCredentialUnavailableExitCode = 5104;
     internal const int SetupFailedExitCode = 5105;
 
-    private static string LogDirectory => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Kvieta", "SetupLogs");
+    private static string ProtectionDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Kvieta");
+
+    private static string EnsureLogDirectory()
+    {
+        WindowsProtectedDirectory.EnsureKvietaDataDirectory();
+        string logs = Path.Combine(ProtectionDirectory, "SetupLogs");
+        WindowsProtectedDirectory.Ensure(logs);
+        return logs;
+    }
 
     internal static void WriteSetupDiagnostic(string stage, Exception exception)
     {
         try
         {
-            Directory.CreateDirectory(LogDirectory);
-            string logPath = Path.Combine(LogDirectory, $"Kvieta-bootstrap-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Environment.ProcessId}.log");
+            string logPath = Path.Combine(EnsureLogDirectory(), $"Kvieta-bootstrap-{Guid.NewGuid():N}.log");
             AppendRecoveryLog(logPath, $"{stage}: {exception}");
         }
         catch
@@ -51,9 +58,8 @@ internal static class ElevatedPackageInstaller
         {
             StopGuardianForUpgrade();
             StopInstalledKvietaProcesses();
-            string protectionDirectory = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                "Kvieta");
+            WindowsProtectedDirectory.EnsureKvietaDataDirectory();
+            string protectionDirectory = ProtectionDirectory;
             string[] securityFiles =
             [
                 "guardian-enrollment.json",
@@ -61,6 +67,7 @@ internal static class ElevatedPackageInstaller
                 "protected-settings.json",
                 "protected-settings.json.bak",
                 "protected-settings.json.lock",
+                "protected-policy-recovery.json",
                 "post-install-control-center.pending",
                 "administrative-activity.json",
                 "guardian-auth-throttle.json",
@@ -99,17 +106,15 @@ internal static class ElevatedPackageInstaller
         string stagingDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
             "Kvieta-Setup-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(stagingDirectory);
-
         try
         {
-            HardenDirectory(stagingDirectory);
+            WindowsProtectedDirectory.Ensure(stagingDirectory);
+            string logDirectory = EnsureLogDirectory();
             GuardianMachineStateSnapshot? guardianSnapshot = preserveInstallation ? null : GuardianMachineStateSnapshot.Capture();
             string msiPath = Path.Combine(stagingDirectory, "Kvieta.msi");
             await ExtractAndVerifyPayloadAsync(msiPath);
 
-            Directory.CreateDirectory(LogDirectory);
-            string logPath = Path.Combine(LogDirectory, $"Kvieta-setup-{DateTime.UtcNow:yyyyMMdd-HHmmss}.log");
+            string logPath = Path.Combine(logDirectory, $"Kvieta-setup-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.log");
 
             // Early alpha builds exposed uninstall only through Kvieta.exe. If that
             // file was removed manually, Windows Installer could remain registered
@@ -681,31 +686,6 @@ internal static class ElevatedPackageInstaller
 
     [DllImport("msi.dll")]
     private static extern uint MsiCloseHandle(uint handle);
-
-    private static void HardenDirectory(string directory)
-    {
-        ProcessStartInfo startInfo = new()
-        {
-            FileName = Path.Combine(Environment.SystemDirectory, "icacls.exe"),
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        foreach (string argument in new[]
-        {
-            directory, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"
-        })
-        {
-            startInfo.ArgumentList.Add(argument);
-        }
-
-        using Process process = Process.Start(startInfo)
-            ?? throw new InvalidOperationException("Installer staging permissions could not be configured.");
-        process.WaitForExit();
-        if (process.ExitCode != 0)
-        {
-            throw new InvalidOperationException("Installer staging permissions could not be configured.");
-        }
-    }
 
     private static void TryDeleteDirectory(string directory)
     {

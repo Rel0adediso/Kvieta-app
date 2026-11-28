@@ -10,17 +10,18 @@ public sealed class LocalManagerDeviceTransferEndpoint : IAsyncDisposable
 {
     private sealed record CurrentDeviceApproval(string CurrentDeviceSignatureBase64);
 
-    private readonly LocalNetworkHttpServer _server;
+    private readonly IManagerDeviceEndpointServer _server;
     private readonly ManagerDeviceEnrollment _current;
     private readonly Func<ManagerDeviceTransferRequest, Task<bool>> _transfer;
     private readonly string _routeToken;
     private readonly CancellationTokenSource _expirationCancellation = new();
     private readonly Task _expirationTask;
     private ManagerDeviceTransferRequest? _pending;
+    private ManagerDeviceTransferRequest? _confirmed;
     private int _requestConsumed;
 
     private LocalManagerDeviceTransferEndpoint(
-        LocalNetworkHttpServer server,
+        IManagerDeviceEndpointServer server,
         ManagerDeviceEnrollment current,
         Func<ManagerDeviceTransferRequest, Task<bool>> transfer,
         string routeToken,
@@ -31,30 +32,44 @@ public sealed class LocalManagerDeviceTransferEndpoint : IAsyncDisposable
         _transfer = transfer;
         _routeToken = routeToken;
         ExpiresAtUtc = expiresAtUtc;
-        TransferUri = new Uri($"http://{server.Address}:{server.Port}/{routeToken}/");
-        VerificationCode = RandomNumberGenerator.GetInt32(1_000_000)
-            .ToString("D6", System.Globalization.CultureInfo.InvariantCulture);
+        TransferUri = server.GetBrowserUri(routeToken);
         _expirationTask = StopWhenExpiredAsync(_expirationCancellation.Token);
     }
 
     public Uri TransferUri { get; }
     public DateTimeOffset ExpiresAtUtc { get; }
-    public string VerificationCode { get; }
+    public event Action<string, string>? ProposalReceived;
 
-    public static LocalManagerDeviceTransferEndpoint Start(
+    public void ConfirmProposal()
+    {
+        if (DateTimeOffset.UtcNow < ExpiresAtUtc)
+            Volatile.Write(ref _confirmed, Volatile.Read(ref _pending));
+    }
+
+    public static Task<LocalManagerDeviceTransferEndpoint> StartAsync(
         ManagerDeviceEnrollment current,
         Func<ManagerDeviceTransferRequest, Task<bool>> transfer,
-        DateTimeOffset now)
+        DateTimeOffset now) => CreateAsync(current, transfer, now, loopback: false);
+
+    internal static LocalManagerDeviceTransferEndpoint StartForLoopbackTest(
+        ManagerDeviceEnrollment current, Func<ManagerDeviceTransferRequest, Task<bool>> transfer, DateTimeOffset now) =>
+        CreateAsync(current, transfer, now, loopback: true).GetAwaiter().GetResult();
+
+    private static async Task<LocalManagerDeviceTransferEndpoint> CreateAsync(
+        ManagerDeviceEnrollment current, Func<ManagerDeviceTransferRequest, Task<bool>> transfer, DateTimeOffset now, bool loopback)
     {
         ArgumentNullException.ThrowIfNull(current);
         ArgumentNullException.ThrowIfNull(transfer);
         if (!current.IsActive) throw new InvalidOperationException("The manager device is not active.");
         string routeToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        DateTimeOffset expiresAt = now.ToUniversalTime().AddMinutes(5);
         LocalManagerDeviceTransferEndpoint? endpoint = null;
-        LocalNetworkHttpServer server = LocalNetworkHttpServer.Start(
-            (request, cancellationToken) => endpoint!.HandleRequestAsync(request, cancellationToken));
-        endpoint = new LocalManagerDeviceTransferEndpoint(
-            server, current, transfer, routeToken, now.ToUniversalTime().AddMinutes(5));
+        Task<LocalNetworkHttpResponse> Handle(LocalNetworkHttpRequest request, CancellationToken cancellation) =>
+            endpoint!.HandleRequestAsync(request, cancellation);
+        IManagerDeviceEndpointServer server = loopback
+            ? LocalNetworkHttpServer.Start(Handle)
+            : await ManagerDeviceRelayServer.StartAsync(routeToken, expiresAt, Handle);
+        endpoint = new LocalManagerDeviceTransferEndpoint(server, current, transfer, routeToken, expiresAt);
         return endpoint;
     }
 
@@ -84,15 +99,14 @@ public sealed class LocalManagerDeviceTransferEndpoint : IAsyncDisposable
                 {
                     service = "kvieta-transfer-new",
                     currentDeviceId = _current.DeviceId,
-                    expiresAtUtc = ExpiresAtUtc,
-                    verificationCode = VerificationCode
+                    expiresAtUtc = ExpiresAtUtc
                 }
                 : (object)new
                 {
                     service = "kvieta-transfer-current",
                     request = pending,
                     expiresAtUtc = ExpiresAtUtc,
-                    verificationCode = VerificationCode
+                    confirmedOnComputer = ReferenceEquals(Volatile.Read(ref _confirmed), pending)
                 });
         }
 
@@ -112,8 +126,13 @@ public sealed class LocalManagerDeviceTransferEndpoint : IAsyncDisposable
             {
                 return new LocalNetworkHttpResponse(HttpStatusCode.Unauthorized);
             }
+            string verificationCode = ManagerDeviceVerificationCode.ForTransfer(proposal.Transfer);
+            ProposalReceived?.Invoke(verificationCode, proposal.Replacement.DeviceName);
             return new LocalNetworkHttpResponse(HttpStatusCode.OK, new { accepted = true, next = "current-device" });
         }
+
+        if (!ReferenceEquals(Volatile.Read(ref _confirmed), existing) || DateTimeOffset.UtcNow >= ExpiresAtUtc)
+            return new LocalNetworkHttpResponse(HttpStatusCode.Forbidden);
 
         CurrentDeviceApproval? approval;
         try { approval = JsonSerializer.Deserialize<CurrentDeviceApproval>(request.Body); }

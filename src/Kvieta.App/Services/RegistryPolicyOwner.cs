@@ -13,13 +13,25 @@ public sealed class RegistryPolicyOwner : IDisposable
 
     public RegistryPolicyOwner(RegistryKey root, string journalPath = JournalPath) : this(new WindowsPolicyRegistry(root), journalPath) { }
 
-    public RegistryPolicyOwner(IPolicyRegistry registry, string journalPath = JournalPath)
+    public RegistryPolicyOwner(IPolicyRegistry registry, string journalPath = JournalPath,
+        Func<string, string, bool>? acceptsJournalEntry = null)
     {
         _registry = registry;
         _journalPath = journalPath;
         string? json = registry.Read(journalPath, "State") as string;
         _entries = json is null ? new(StringComparer.OrdinalIgnoreCase) :
             JsonSerializer.Deserialize<Dictionary<string, Entry>>(json) ?? throw new InvalidOperationException("Invalid policy ownership journal.");
+        if (acceptsJournalEntry is not null)
+        {
+            foreach ((string key, Entry entry) in _entries.ToArray())
+            {
+                if (entry is null || !string.Equals(key, entry.Path + "\n" + entry.Name, StringComparison.Ordinal) ||
+                    !acceptsJournalEntry(entry.Path, entry.Name))
+                {
+                    _entries.Remove(key);
+                }
+            }
+        }
     }
 
     public void Set(string path, string name, object? desired, RegistryValueKind kind = RegistryValueKind.String)

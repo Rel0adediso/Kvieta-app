@@ -57,3 +57,30 @@ test('relay rejects missing auth, malformed envelopes and oversized uploads', as
   assert.equal((await fetch(url, { method: 'PUT', headers, body: 'x'.repeat(18000) })).status, 413);
   assert.equal((await fetch(url + '?token=hidden', { headers })).status, 404);
 });
+
+test('manager page is served with a restrictive policy and manager requests stay opaque', async () => {
+  const page = await fetch(`${origin}/manager`);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-security-policy'), /script-src 'self'/);
+  assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
+  assert.match(await page.text(), /\/manager\/app\.js/);
+  assert.equal((await fetch(`${origin}/manager/app.js`)).status, 200);
+  assert.equal((await fetch(`${origin}/manager/styles.css`)).status, 200);
+
+  const writer = token(), reader = token(), room = hash(writer), id = randomBytes(16).toString('hex');
+  const message = randomBytes(48).toString('base64');
+  const result = randomBytes(48).toString('base64');
+  const call = (method, suffix, auth, data) => fetch(`${origin}/v1/manager/${room}${suffix}`, {
+    method,
+    headers: { Authorization: `Bearer ${auth}`, 'Content-Type': 'application/json' },
+    body: data === undefined ? undefined : JSON.stringify(data)
+  });
+  assert.equal((await call('PUT', '', writer, { readerHash: hash(reader), expiresAt: Date.now() + 60000 })).status, 201);
+  assert.equal((await call('POST', '/requests', reader, { id, box: message })).status, 202);
+  assert.equal((await call('GET', '/requests', reader)).status, 403);
+  assert.deepEqual(await (await call('GET', '/requests', writer)).json(), { id, box: message });
+  assert.equal((await call('GET', `/response/${id}`, reader)).status, 204);
+  assert.equal((await call('PUT', `/response/${id}`, writer, { box: result })).status, 200);
+  assert.deepEqual(await (await call('GET', `/response/${id}`, reader)).json(), { box: result });
+  assert.equal((await call('GET', '/requests', writer)).status, 204);
+});

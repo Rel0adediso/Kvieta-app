@@ -23,7 +23,12 @@ public static class WebAddressPolicy
     {
         if (string.IsNullOrWhiteSpace(address)) return null;
         string text = address.Trim();
-        if (!text.Contains("://", StringComparison.Ordinal)) text = "https://" + text;
+        int schemeSeparator = text.IndexOf("://", StringComparison.Ordinal);
+        int authorityEnd = text.AsSpan().IndexOfAny('/', '?', '#');
+        if (schemeSeparator < 0 || authorityEnd < schemeSeparator)
+        {
+            text = "https://" + text;
+        }
         return Uri.TryCreate(text, UriKind.Absolute, out Uri? uri) &&
                uri.Scheme is "http" or "https" && string.IsNullOrEmpty(uri.UserInfo) ? uri : null;
     }

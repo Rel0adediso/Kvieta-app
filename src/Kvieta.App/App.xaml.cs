@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.IO;
 using System.Text;
@@ -37,6 +38,12 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        if (e.Args is ["--prepare-guardian-runtime"])
+        {
+            Shutdown(0);
+            return;
+        }
+
         if (e.Args is [StartupUpdate.RegisterArgument or StartupUpdate.RemoveArgument or
             StartupUpdate.PrepareArgument or StartupUpdate.ApplyArgument])
         {
@@ -45,9 +52,16 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        if (e.Args is ["--stage-uninstall-worker", .. var workerArguments])
+        {
+            try { Shutdown(ProtectionServiceManager.StageElevatedUninstallWorker(workerArguments) ? 0 : 5); }
+            catch { Shutdown(1); }
+            return;
+        }
+
         if (e.Args.Any(argument => string.Equals(argument, "--uninstall-worker", StringComparison.OrdinalIgnoreCase)))
         {
-            StartUninstallWorker(e.Args);
+            await StartUninstallWorkerAsync(e.Args);
             return;
         }
 
@@ -108,6 +122,12 @@ public partial class App : System.Windows.Application
 
         bool guardianSession = e.Args.Any(argument =>
             string.Equals(argument, "--guardian-session", StringComparison.OrdinalIgnoreCase));
+        if (guardianSession && !KvietaGuardianService.IsServiceLaunchedSession())
+        {
+            Shutdown(5);
+            return;
+        }
+
         bool directSessionRequested = e.Args.Any(argument =>
             string.Equals(argument, "--session", StringComparison.OrdinalIgnoreCase));
         bool postInstallControlCenter = e.Args.Any(argument =>
@@ -115,16 +135,21 @@ public partial class App : System.Windows.Application
             File.Exists(ProtectionServiceManager.PostInstallControlCenterPath);
         bool pairManagerDeviceAfterInstall = postInstallControlCenter && e.Args.Any(argument =>
             string.Equals(argument, "--pair-manager-device", StringComparison.OrdinalIgnoreCase));
-        _singleInstance = new SingleInstanceCoordinator(
-            StartupActivationPolicy.GetInstanceChannel(guardianSession, directSessionRequested));
-        if (!_singleInstance.IsPrimary)
+        if (!guardianSession)
         {
-            if (StartupActivationPolicy.ShouldSignalControlCenter(guardianSession, directSessionRequested))
+            ProcessSecurityHardener.ProtectCurrentProcess();
+            _singleInstance = new SingleInstanceCoordinator(
+                StartupActivationPolicy.GetInstanceChannel(guardianSession, directSessionRequested));
+            if (!_singleInstance.IsPrimary)
             {
-                _singleInstance.SignalPrimary();
+                if (StartupActivationPolicy.ShouldSignalControlCenter(guardianSession, directSessionRequested))
+                {
+                    _singleInstance.SignalPrimary();
+                }
+                Shutdown();
+                return;
             }
-            Shutdown();
-            return;
+            _singleInstance.ActivationRequested += SingleInstance_ActivationRequested;
         }
 
         if (e.Args.Length == 0 && AutomaticUpdateService.TryLaunchPreparedUpdate())
@@ -134,8 +159,6 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        _singleInstance.ActivationRequested += SingleInstance_ActivationRequested;
-        ProcessSecurityHardener.ProtectCurrentProcess();
         SessionTaskManagerControl.SetTaskManagerDisabled(false);
         _dashboardRelay = new DashboardRelayPublisher(Kvieta.App.MainWindow.ReadDashboardSnapshotAsync);
 
@@ -304,7 +327,7 @@ public partial class App : System.Windows.Application
                 requirePinToExit: settings.Mode == UsageMode.Family,
                     returnToControlCenter: settings.RequiresGuardian,
                     exitCredentialOverride: _guardianCredential,
-                viewModel: guardianSession ? new SessionViewModel(settingsStore) : null);
+                viewModel: guardianSession ? new SessionViewModel(settingsStore, useGuardianUsageState: true) : null);
             sessionWindow.ControlCenterRequested += DirectSession_ControlCenterRequested;
             MainWindow = sessionWindow;
             ShutdownMode = ShutdownMode.OnMainWindowClose;
@@ -319,8 +342,7 @@ public partial class App : System.Windows.Application
         }
 
         if (settings.Mode == UsageMode.Family &&
-            settings.AdminPin.IsConfigured &&
-            !postInstallControlCenter)
+            settings.AdminPin.IsConfigured)
         {
             AdminPinWindow verification = AdminPinWindow.CreateVerification(
                 pin => VerifyAdminPinAsync(pin, settings),
@@ -342,19 +364,12 @@ public partial class App : System.Windows.Application
             _guardianCredential = settings.AdminPin;
             string? verifiedPin = verification.ResultPin;
             await RestoreProtectedSettingsToUserProfileAsync();
-            MainWindow protectedManagementWindow = new(managementPin: verifiedPin);
+            MainWindow protectedManagementWindow = new(managementPin: verifiedPin,
+                openManagerDeviceOnLoad: pairManagerDeviceAfterInstall);
             MainWindow = protectedManagementWindow;
             ShutdownMode = ShutdownMode.OnMainWindowClose;
             protectedManagementWindow.Show();
             return;
-        }
-
-        if (postInstallControlCenter &&
-            settings.Mode == UsageMode.Family &&
-            settings.AdminPin.IsConfigured)
-        {
-            _guardianCredential = settings.AdminPin;
-            await RestoreProtectedSettingsToUserProfileAsync();
         }
 
         MainWindow managementWindow = new(openManagerDeviceOnLoad: pairManagerDeviceAfterInstall);
@@ -749,7 +764,7 @@ public partial class App : System.Windows.Application
                     ManagerDeviceApprovalWindow? approvalWindow = null;
                     TaskCompletionSource<bool> authorizationResult = new(
                         TaskCreationOptions.RunContinuationsAsynchronously);
-                    LocalRecoveryEndpoint endpoint = LocalRecoveryEndpoint.Start(
+                    LocalRecoveryEndpoint endpoint = await LocalRecoveryEndpoint.StartAsync(
                         managerDevice,
                         challenge,
                         async response =>
@@ -927,11 +942,11 @@ public partial class App : System.Windows.Application
         return false;
     }
 
-    private void StartUninstallWorker(IReadOnlyList<string> arguments)
+    private async Task StartUninstallWorkerAsync(IReadOnlyList<string> arguments)
     {
         int marker = arguments.ToList().FindIndex(argument =>
             string.Equals(argument, "--uninstall-worker", StringComparison.OrdinalIgnoreCase));
-        if (marker < 0 || arguments.Count < marker + 7)
+        if (marker < 0 || arguments.Count != marker + 9)
         {
             Shutdown(87);
             return;
@@ -940,6 +955,32 @@ public partial class App : System.Windows.Application
         try
         {
             string productCode = arguments[marker + 1];
+            if (!ProtectionServiceManager.IsStagedElevatedUninstallWorker(productCode) ||
+                !int.TryParse(arguments[marker + 7], out int originalProcessId) ||
+                !int.TryParse(arguments[marker + 8], out int stagingProcessId))
+            {
+                Shutdown(5);
+                return;
+            }
+
+            foreach (int processId in new[] { stagingProcessId, originalProcessId })
+            {
+                try
+                {
+                    using Process process = Process.GetProcessById(processId);
+                    if (string.Equals(ProcessSecurityHardener.TryGetExecutablePath(processId),
+                            ProtectionServiceManager.InstalledExecutablePath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(15));
+                        await process.WaitForExitAsync(timeout.Token);
+                    }
+                }
+                catch (ArgumentException)
+                {
+                    // The process has already exited.
+                }
+            }
+
             bool removeLocalData = arguments[marker + 2] == "1";
             string localDataPath = Encoding.UTF8.GetString(Convert.FromBase64String(arguments[marker + 3]));
             string userSid = Encoding.UTF8.GetString(Convert.FromBase64String(arguments[marker + 4]));
@@ -994,20 +1035,24 @@ public partial class App : System.Windows.Application
         try
         {
             await new SecurityAuditLog().AppendAsync(auditEvent!, "windows-admin-authorized");
-            if (auditEvent is "recovery.manager-device.enroll" or
-                "recovery.manager-device.transfer" or
-                "recovery.manager-device.consume")
+            if (auditEvent == "recovery.last-known-good.restore" &&
+                File.Exists(ProtectionServiceManager.ProtectedSettingsPath) &&
+                !ProtectionServiceManager.RestoreAuthoritativePolicyBackup())
+            {
+                Shutdown(1);
+                return;
+            }
+            if (auditEvent == "recovery.clock-anomaly.clear" && ProtectionServiceManager.LoadEnrollment() is { } enrollment)
+            {
+                GuardianUsageStateStore.ClearClockAnomaly(enrollment.UserSid);
+            }
+            if (auditEvent == "recovery.manager-device.enroll")
             {
                 bool firewallReady = await WindowsAdministratorVerificationService
                     .EnsureLocalCompanionFirewallRuleAsync();
                 await new SecurityAuditLog().AppendAsync(
                     auditEvent!,
                     firewallReady ? "local-companion-firewall-ready" : "local-companion-firewall-failed");
-                if (!firewallReady)
-                {
-                    Shutdown(1);
-                    return;
-                }
             }
             if (string.Equals(auditEvent, "recovery.installer.repair", StringComparison.Ordinal))
             {

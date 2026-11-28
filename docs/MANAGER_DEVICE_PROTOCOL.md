@@ -1,6 +1,8 @@
 # Kvieta manager-device protocol v1
 
-The protocol is local-network only. The desktop app serves an embedded companion page from a fixed local origin and an unguessable 192-bit route. Pairing and recovery routes expire after two minutes; transfer routes expire after five. Final authorization requests are one-shot and the server never redirects. QR codes contain the explicit RFC1918 IPv4 `http://` page address, so no APK or custom URL scheme is required.
+Manager phone enrollment, transfer, and PIN recovery use a dedicated HTTPS page on the Kvieta relay. Both devices need internet access for these operations. The QR fragment contains a per-session AES-256-GCM key and the phone's relay credential. The relay stores only encrypted, bounded requests and responses for the lifetime of the session. Each encrypted message authenticates its session, request ID, and direction. The desktop keeps its separate write credential. PIN recovery codes still work offline.
+
+Phones enrolled through the legacy local browser address must be enrolled again from the Control Center. The new HTTPS origin creates a new manager key and PC confirmation binds enrollment and transfer to the proposed device.
 
 The page is delivered over local HTTP because phones cannot trust an ad-hoc desktop TLS certificate. Its Content Security Policy blocks external resources, and the six-digit comparison code must be checked on both screens to confirm that the intended session was opened. It does not prevent an active local-network man-in-the-middle from replacing HTTP content. The browser identity is stored only in that browser profile. Clearing site data, using private browsing, changing the computer's LAN address, or opening another browser profile loses access to that identity and requires administrator-assisted re-enrollment. Local HTTP cannot provide the hardware-backed, non-exportable key guarantees of a native phone application.
 

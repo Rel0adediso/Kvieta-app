@@ -12,6 +12,7 @@ public sealed class SessionViewModel : ObservableObject, IDisposable
 {
     private JsonSettingsStore _settingsStore;
     private readonly JsonUsageStore _usageStore;
+    private string? _guardianUsageSid;
     private readonly Stopwatch _tickWatch = Stopwatch.StartNew();
     private readonly ApplicationRuleEnforcer _applicationRuleEnforcer = new();
     private readonly ForegroundApplicationTracker _foregroundApplicationTracker = new();
@@ -38,10 +39,12 @@ public sealed class SessionViewModel : ObservableObject, IDisposable
     public SessionViewModel(
         JsonSettingsStore? settingsStore = null,
         JsonUsageStore? usageStore = null,
-        int? focusDurationMinutes = null)
+        int? focusDurationMinutes = null,
+        bool useGuardianUsageState = false)
     {
         _settingsStore = settingsStore ?? new JsonSettingsStore();
         _usageStore = usageStore ?? new JsonUsageStore();
+        _guardianUsageSid = useGuardianUsageState ? GuardianUsageStateStore.CurrentUserSid() : null;
         _requestedFocusDurationMinutes = focusDurationMinutes is > 0 ? focusDurationMinutes : null;
     }
 
@@ -165,7 +168,7 @@ public sealed class SessionViewModel : ObservableObject, IDisposable
         {
             _engine.Ledger.State = SessionState.Ready;
         }
-        await _usageStore.SaveAsync(_engine.Ledger);
+        await SaveUsageAsync(_engine.Ledger);
         RefreshSnapshot(notifyStateChange: true);
         OnPropertyChanged(nameof(IsRemotelyLocked));
         OnPropertyChanged(nameof(CanUnlockLocally));
@@ -256,7 +259,7 @@ public sealed class SessionViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsProtectedPersonalMode));
         _settingsLastWriteUtc = GetSettingsLastWriteUtc();
         _pendingApplyAfterUtc = settings.PendingChange?.ApplyAfterUtc;
-        UsageLedger ledger = await _usageStore.LoadAsync();
+        UsageLedger ledger = await LoadUsageAsync();
         if (_requestedFocusDurationMinutes is { } requestedMinutes)
         {
             _focusGoal = new FocusSessionGoal(requestedMinutes);
@@ -299,7 +302,7 @@ public sealed class SessionViewModel : ObservableObject, IDisposable
                 if (missingMinutes > 0) _engine.AddBonusMinutes(missingMinutes, DateTimeOffset.Now);
                 RefreshSnapshot(notifyStateChange: true);
                 // Unlike the normal best-effort save, a receipt requires a successful disk write.
-                await _usageStore.SaveAsync(_engine.Ledger);
+                await SaveUsageAsync(_engine.Ledger);
                 MobileTimeRequestStore.MarkApplied(mobileGrant.Id);
             }
             catch
@@ -319,7 +322,7 @@ public sealed class SessionViewModel : ObservableObject, IDisposable
                     _engine.Ledger.State = SessionState.TimeExpired;
                     _pauseStartedAt = null;
                     RefreshSnapshot(notifyStateChange: true);
-                    await _usageStore.SaveAsync(_engine.Ledger);
+                    await SaveUsageAsync(_engine.Ledger);
                     DesktopToastWindow.ShowToast("Uzaktan Yönetim", "Bilgisayar telefondan uzaktan kilitlendi.", "🔒");
                     SystemMediaController.StopPlayback();
                     SystemPowerController.LockWindows();
@@ -507,7 +510,7 @@ public sealed class SessionViewModel : ObservableObject, IDisposable
 
     public void SuspendUsageForAdministration()
     {
-        if (_engine is null || _usageSuspendedForAdministration)
+        if (_engine is null || _usageSuspendedForAdministration || IsProtectedPersonalMode)
         {
             return;
         }
@@ -682,7 +685,7 @@ public sealed class SessionViewModel : ObservableObject, IDisposable
 
         try
         {
-            await _usageStore.SaveAsync(_engine.Ledger);
+            await SaveUsageAsync(_engine.Ledger);
             if (_persistenceWarning is not null)
             {
                 _persistenceWarning = null;
@@ -732,7 +735,7 @@ public sealed class SessionViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsFlexiblePersonalMode));
         _settingsLastWriteUtc = GetSettingsLastWriteUtc();
         _pendingApplyAfterUtc = settings.PendingChange?.ApplyAfterUtc;
-        UsageLedger latestLedger = await _usageStore.LoadAsync();
+        UsageLedger latestLedger = await LoadUsageAsync();
         _engine = new SessionEngine(settings, latestLedger, DateTimeOffset.Now);
         bool enteredFlexiblePersonal = IsFlexiblePersonalMode && !wasFlexiblePersonal;
         if (enteredFlexiblePersonal)
@@ -751,6 +754,7 @@ public sealed class SessionViewModel : ObservableObject, IDisposable
 
     public async Task SwitchToUserSettingsStoreAsync()
     {
+        _guardianUsageSid = null;
         _settingsStore = new JsonSettingsStore();
         await ReloadSettingsAsync();
     }
@@ -763,7 +767,7 @@ public sealed class SessionViewModel : ObservableObject, IDisposable
         }
 
         bool wasActive = IsActive;
-        UsageLedger ledger = await _usageStore.LoadAsync();
+        UsageLedger ledger = await LoadUsageAsync();
         if (ledger.ActiveFocusSessionId is null)
         {
             _focusGoal = null;
@@ -787,6 +791,28 @@ public sealed class SessionViewModel : ObservableObject, IDisposable
             WindowsMonotonicClock.Uptime,
             WindowsMonotonicClock.GetBootId());
         await ReloadUsageAfterClearAsync();
+    }
+
+    private async Task<UsageLedger> LoadUsageAsync()
+    {
+        UsageLedger ledger;
+        try { ledger = await _usageStore.LoadAsync(); }
+        catch (Exception exception) when (_guardianUsageSid is not null &&
+            exception is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            ledger = new UsageLedger();
+        }
+
+        if (_guardianUsageSid is { } sid) GuardianUsageStateStore.Apply(GuardianUsageStateStore.Load(sid), ledger);
+        return ledger;
+    }
+
+    private async Task SaveUsageAsync(UsageLedger ledger)
+    {
+        if (_guardianUsageSid is not null && !await ProtectionPolicyChannel.SaveUsageStateAsync(ledger))
+            throw new IOException("Guardian could not save the protected usage state.");
+
+        await _usageStore.SaveAsync(ledger);
     }
 
     private void CommitPendingActiveTime()

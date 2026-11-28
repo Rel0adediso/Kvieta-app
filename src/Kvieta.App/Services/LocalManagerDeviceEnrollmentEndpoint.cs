@@ -8,7 +8,7 @@ namespace Kvieta.App.Services;
 
 public sealed class LocalManagerDeviceEnrollmentEndpoint : IAsyncDisposable
 {
-    private readonly LocalNetworkHttpServer _server;
+    private readonly IManagerDeviceEndpointServer _server;
     private readonly Func<ManagerDeviceEnrollmentRequest, Task<bool>> _enroll;
     private readonly string _routeToken;
     private readonly CancellationTokenSource _expirationCancellation = new();
@@ -17,7 +17,7 @@ public sealed class LocalManagerDeviceEnrollmentEndpoint : IAsyncDisposable
     private int _requestConsumed;
 
     private LocalManagerDeviceEnrollmentEndpoint(
-        LocalNetworkHttpServer server,
+        IManagerDeviceEndpointServer server,
         string routeToken,
         DateTimeOffset expiresAtUtc,
         Func<ManagerDeviceEnrollmentRequest, Task<bool>> enroll)
@@ -26,7 +26,7 @@ public sealed class LocalManagerDeviceEnrollmentEndpoint : IAsyncDisposable
         _routeToken = routeToken;
         ExpiresAtUtc = expiresAtUtc;
         _enroll = enroll;
-        PairingUri = new Uri($"http://{server.Address}:{server.Port}/{routeToken}/");
+        PairingUri = server.GetBrowserUri(routeToken);
         _expirationTask = StopWhenExpiredAsync(_expirationCancellation.Token);
     }
 
@@ -34,20 +34,27 @@ public sealed class LocalManagerDeviceEnrollmentEndpoint : IAsyncDisposable
     public DateTimeOffset ExpiresAtUtc { get; }
     public event Action<string, string>? EnrollmentProposed;
 
-    public static LocalManagerDeviceEnrollmentEndpoint Start(
+    public static Task<LocalManagerDeviceEnrollmentEndpoint> StartAsync(
         Func<ManagerDeviceEnrollmentRequest, Task<bool>> enroll,
-        DateTimeOffset now)
+        DateTimeOffset now) => CreateAsync(enroll, now, loopback: false);
+
+    internal static LocalManagerDeviceEnrollmentEndpoint StartForLoopbackTest(
+        Func<ManagerDeviceEnrollmentRequest, Task<bool>> enroll,
+        DateTimeOffset now) => CreateAsync(enroll, now, loopback: true).GetAwaiter().GetResult();
+
+    private static async Task<LocalManagerDeviceEnrollmentEndpoint> CreateAsync(
+        Func<ManagerDeviceEnrollmentRequest, Task<bool>> enroll, DateTimeOffset now, bool loopback)
     {
         ArgumentNullException.ThrowIfNull(enroll);
         string routeToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        DateTimeOffset expiresAt = now.ToUniversalTime().AddMinutes(2);
         LocalManagerDeviceEnrollmentEndpoint? endpoint = null;
-        LocalNetworkHttpServer server = LocalNetworkHttpServer.Start(
-            (request, cancellationToken) => endpoint!.HandleRequestAsync(request, cancellationToken));
-        endpoint = new LocalManagerDeviceEnrollmentEndpoint(
-            server,
-            routeToken,
-            now.ToUniversalTime().AddMinutes(2),
-            enroll);
+        Task<LocalNetworkHttpResponse> Handle(LocalNetworkHttpRequest request, CancellationToken cancellation) =>
+            endpoint!.HandleRequestAsync(request, cancellation);
+        IManagerDeviceEndpointServer server = loopback
+            ? LocalNetworkHttpServer.Start(Handle)
+            : await ManagerDeviceRelayServer.StartAsync(routeToken, expiresAt, Handle);
+        endpoint = new LocalManagerDeviceEnrollmentEndpoint(server, routeToken, expiresAt, enroll);
         return endpoint;
     }
 

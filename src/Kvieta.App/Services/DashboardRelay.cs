@@ -42,6 +42,7 @@ public static class DashboardRelay
         try
         {
             DashboardStore? store = JsonSerializer.Deserialize<DashboardStore>(plain);
+            if (store is not null) store = WithoutAcknowledgedRevocations(path, store);
             if (store?.Relay is not null)
             {
                 RelayCredentials upgraded = store.Relay.Upgrade();
@@ -97,12 +98,30 @@ public static class DashboardRelay
         return DecryptDecision(relay.Client, envelope);
     }
 
-    public static async Task RevokeAsync(RelayCredentials relay, CancellationToken cancellation)
+    public static async Task RevokeAsync(RelayCredentials relay, CancellationToken cancellation, string? storePath = null)
     {
         using HttpRequestMessage request = Request(relay, HttpMethod.Delete);
         using HttpResponseMessage response = await Http.SendAsync(request, cancellation);
         response.EnsureSuccessStatusCode();
+        string receipt = RevocationReceiptPath(storePath ?? StorePath, relay.Client.Room);
+        Directory.CreateDirectory(Path.GetDirectoryName(receipt)!);
+        using FileStream _ = new(receipt, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite);
     }
+
+    internal static DashboardStore WithoutAcknowledgedRevocations(string path, DashboardStore store) =>
+        store.RevokedRelays is null ? store : store with
+        {
+            RevokedRelays = store.RevokedRelays.Where(relay =>
+                !IsRoomId(relay.Client.Room) || !File.Exists(RevocationReceiptPath(path, relay.Client.Room))).ToArray()
+        };
+
+    private static string RevocationReceiptPath(string path, string room)
+    {
+        if (!IsRoomId(room)) throw new InvalidDataException("Invalid relay room.");
+        return Path.Combine(path + ".revoked", room);
+    }
+
+    private static bool IsRoomId(string room) => room.Length == 64 && room.All(Uri.IsHexDigit);
 
     private static MobileTimeDecision DecryptDecision(RelayClientSettings client, RelayEnvelope envelope)
     {
@@ -141,6 +160,7 @@ public sealed class DashboardRelayPublisher : IDisposable
     private readonly CancellationTokenSource _stop = new();
     public DashboardRelayPublisher(Func<Task<object>> snapshot)
     {
+        _ = Task.Run(PublishRevocationsAsync);
         _ = Task.Run(async () =>
         {
             MobileCommandJournal commands = new(MobileCommandJournal.DefaultPath);
@@ -157,9 +177,6 @@ public sealed class DashboardRelayPublisher : IDisposable
                     try
                     {
                         DashboardStore? store = DashboardRelay.Load(DashboardRelay.StorePath);
-                        foreach (RelayCredentials old in store?.RevokedRelays ?? [])
-                            await DashboardRelay.RevokeAsync(old, _stop.Token);
-
                         if (store?.Relay is not null)
                         {
                             RelayCredentials relay = store.Relay.Upgrade();
@@ -247,12 +264,36 @@ public sealed class DashboardRelayPublisher : IDisposable
             }
         });
     }
-    private static FileStream? TryAcquirePublisher()
+
+    private async Task PublishRevocationsAsync()
+    {
+        int next = 0;
+        while (!_stop.IsCancellationRequested)
+        {
+            try
+            {
+                using FileStream? gate = TryAcquirePublisher(".revocation.lock");
+                if (gate is not null && DashboardRelay.Load(DashboardRelay.StorePath)?.RevokedRelays is { Length: > 0 } pending)
+                {
+                    RelayCredentials relay = pending[next % pending.Length];
+                    next = (next + 1) % pending.Length;
+                    await DashboardRelay.RevokeAsync(relay, _stop.Token);
+                }
+            }
+            catch (OperationCanceledException) when (_stop.IsCancellationRequested) { return; }
+            catch (Exception) { /* A failed revocation remains queued for its next turn. */ }
+
+            try { await Task.Delay(TimeSpan.FromSeconds(15), _stop.Token); }
+            catch (OperationCanceledException) { return; }
+        }
+    }
+
+    private static FileStream? TryAcquirePublisher(string suffix = ".publisher.lock")
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(DashboardRelay.StorePath)!);
-            return new FileStream(DashboardRelay.StorePath + ".publisher.lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            return new FileStream(DashboardRelay.StorePath + suffix, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
         catch (IOException) { return null; }
     }

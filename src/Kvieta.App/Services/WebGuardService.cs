@@ -504,11 +504,12 @@ public static class WebGuardService
     {
         try
         {
-            using RegistryKey? root = OpenUserHive(payload.UserSid, writable: true);
-            if (root is null) return !LegacyPolicyMigrationPending();
+            if (payload.UserSid is not { } sid) return !LegacyPolicyMigrationPending();
+            using var impersonationToken = KvietaGuardianService.TryGetPolicyUserToken(sid);
+            if (impersonationToken is null) return !LegacyPolicyMigrationPending();
             var machine = new WindowsPolicyRegistry(Registry.LocalMachine);
-            var user = new WindowsPolicyRegistry(root);
-            using RegistryPolicyOwner userOwner = new(user);
+            var user = new UserBrowserPolicyRegistry(sid, impersonationToken);
+            using RegistryPolicyOwner userOwner = new(user, acceptsJournalEntry: IsBrowserPolicyValue);
             if (!LegacyPolicyMigrationPending())
             {
                 userOwner.RestoreAll();
@@ -572,6 +573,45 @@ public static class WebGuardService
         }
         catch { return false; }
     }
+
+    private sealed class UserBrowserPolicyRegistry(string sid, Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token) : IPolicyRegistry
+    {
+        private T WithUserHive<T>(bool writable, Func<IPolicyRegistry, T> action) =>
+            WindowsIdentity.RunImpersonated(token, () =>
+            {
+                using RegistryKey root = OpenUserHive(sid, writable) ??
+                    throw new InvalidOperationException("The browser policy user's registry hive is unavailable.");
+                return action(new WindowsPolicyRegistry(root));
+            });
+
+        public object? Read(string path, string name) => WithUserHive(false, registry => registry.Read(path, name));
+        public RegistryValueKind Kind(string path, string name) => WithUserHive(false, registry => registry.Kind(path, name));
+        public string[] Names(string path) => WithUserHive(false, registry => registry.Names(path));
+        public void Write(string path, string name, object value, RegistryValueKind kind) =>
+            WithUserHive(true, registry => { registry.Write(path, name, value, kind); return true; });
+        public void Delete(string path, string name) =>
+            WithUserHive(true, registry => { registry.Delete(path, name); return true; });
+    }
+
+    private static bool IsBrowserPolicyValue(string path, string name)
+    {
+        foreach (string browser in ChromiumPolicies)
+        {
+            if (string.Equals(path, browser, StringComparison.OrdinalIgnoreCase))
+                return name is "ForceGoogleSafeSearch" or "ForceYouTubeRestrict" or "DnsOverHttpsMode" or "BuiltInDnsClientEnabled";
+            if (string.Equals(path, browser + @"\ExtensionInstallForcelist", StringComparison.OrdinalIgnoreCase))
+                return name == "1";
+            if (string.Equals(path, browser + @"\URLBlocklist", StringComparison.OrdinalIgnoreCase))
+                return IsPolicySlot(name);
+        }
+        if (string.Equals(path, FirefoxPolicyPath + @"\DNSOverHTTPS", StringComparison.OrdinalIgnoreCase))
+            return name is "Enabled" or "Locked";
+        return string.Equals(path, FirefoxPolicyPath + @"\WebsiteFilter\Block", StringComparison.OrdinalIgnoreCase) &&
+            IsPolicySlot(name);
+    }
+
+    private static bool IsPolicySlot(string name) => name is { Length: > 0 and <= 10 } &&
+        name.All(char.IsAsciiDigit) && int.TryParse(name, out int slot) && slot > 0;
 
     private static bool ApplyToRegistryHive(RegistryKey root, string basePath, WebGuardPayload payload, List<string> urlBlocklist)
     {

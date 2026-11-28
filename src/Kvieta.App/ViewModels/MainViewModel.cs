@@ -1214,6 +1214,7 @@ public sealed partial class MainViewModel : ObservableObject
                 UsageRetentionDays = FromDisplayRetention(RetentionPeriod),
                 PersonalChangeDelayMinutes = FromDisplayDelay(ChangeDelay),
                 StrictPersonalMode = StrictPersonalMode,
+                EnforcementTimeZoneId = _settings.EnforcementTimeZoneId,
                 PersonalProtectionLevel = PersonalProtectionLevel,
                 WeeklyReductionGoalPercent = FromDisplayGoal(ReductionGoal),
                 FocusRhythmTargetKind = FromDisplayDailyRhythmGoal(DailyRhythmGoal).Kind,
@@ -1239,11 +1240,14 @@ public sealed partial class MainViewModel : ObservableObject
             }
             bool policyChanged = !SettingsEquivalent(_settings, desired);
 
-            if (SelectedUsageMode == UsageMode.Personal &&
+            if (_settings.Mode == UsageMode.Personal && desired.Mode != UsageMode.Family &&
                 _settings.PersonalProtectionLevel != PersonalProtectionLevel.Flexible &&
                 SettingsPolicyComparer.HasRelaxation(_settings, desired))
             {
                 ControlSettings immediate = CloneSettings(desired);
+                immediate.Mode = _settings.Mode;
+                immediate.DefaultDailyLimitMinutes = _settings.DefaultDailyLimitMinutes;
+                immediate.LimitAction = _settings.LimitAction;
                 immediate.StartWithWindows = _settings.StartWithWindows;
                 immediate.PersonalChangeDelayMinutes = _settings.PersonalChangeDelayMinutes;
                 immediate.StrictPersonalMode = _settings.StrictPersonalMode || desired.StrictPersonalMode;
@@ -3158,6 +3162,7 @@ public sealed partial class MainViewModel : ObservableObject
         UsageRetentionDays = settings.UsageRetentionDays,
         PersonalChangeDelayMinutes = settings.PersonalChangeDelayMinutes,
         StrictPersonalMode = settings.StrictPersonalMode,
+        EnforcementTimeZoneId = settings.EnforcementTimeZoneId,
         PersonalProtectionLevel = settings.PersonalProtectionLevel,
         WeeklyReductionGoalPercent = settings.WeeklyReductionGoalPercent,
         FocusRhythmTargetKind = settings.FocusRhythmTargetKind,

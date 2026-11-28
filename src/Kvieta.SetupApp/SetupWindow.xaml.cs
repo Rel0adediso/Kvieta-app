@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.ServiceProcess;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -874,7 +875,8 @@ public partial class SetupWindow : Window
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(new
         {
             UserSid = userSid,
-            SettingsPath = _settingsStore.FilePath
+            SettingsPath = _settingsStore.FilePath,
+            SettingsSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(_settingsStore.FilePath)))
         });
         return Convert.ToBase64String(json);
     }

@@ -39,7 +39,7 @@ $settingsPath = Join-Path $fixture 'settings.json'
         HashBase64 = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
     }
 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $settingsPath -Encoding utf8NoBOM
-$request = @{ UserSid = $enrolledUser.SID.Value; SettingsPath = $settingsPath } | ConvertTo-Json -Compress
+$request = @{ UserSid = $enrolledUser.SID.Value; SettingsPath = $settingsPath; SettingsSha256 = (Get-FileHash -LiteralPath $settingsPath).Hash } | ConvertTo-Json -Compress
 $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($request))
 
 $installed = Invoke-Setup $PreviousSetup @('--elevated-install', '--guardian-payload', $payload)

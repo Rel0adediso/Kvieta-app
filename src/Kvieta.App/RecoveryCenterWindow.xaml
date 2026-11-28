@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Width="820" Height="720" MinWidth="520" MinHeight="420" WindowStyle="None" ResizeMode="CanResizeWithGrip"
         WindowStartupLocation="CenterOwner" Background="Transparent" AllowsTransparency="True"
-        ShowInTaskbar="False" Title="Kvieta · Recovery">
+        ShowInTaskbar="False" Title="{DynamicResource RecoveryCenterTitle}">
     <Window.Resources>
         <Style x:Key="CaptionStyle" TargetType="TextBlock"><Setter Property="FontSize" Value="10.5"/><Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}"/></Style>
     </Window.Resources>

@@ -6,7 +6,18 @@
   "workers_dev": true,
   "preview_urls": false,
   "observability": { "enabled": false },
-  "durable_objects": { "bindings": [{ "name": "MAILBOX", "class_name": "Mailbox" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Mailbox"] }],
-  "ratelimits": [{ "name": "REQUEST_LIMIT", "namespace_id": "1101", "simple": { "limit": 60, "period": 60 } }]
+  "assets": { "directory": "../companion-web/dist", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" },
+  "durable_objects": { "bindings": [
+    { "name": "MAILBOX", "class_name": "Mailbox" },
+    { "name": "MANAGER_MAILBOX", "class_name": "ManagerMailbox" }
+  ] },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Mailbox"] },
+    { "tag": "v2", "new_sqlite_classes": ["ManagerMailbox"] }
+  ],
+  "ratelimits": [
+    { "name": "REQUEST_LIMIT", "namespace_id": "1101", "simple": { "limit": 60, "period": 60 } },
+    { "name": "ROOM_CREATION_LIMIT", "namespace_id": "1102", "simple": { "limit": 5, "period": 60 } },
+    { "name": "MANAGER_REQUEST_LIMIT", "namespace_id": "1103", "simple": { "limit": 120, "period": 60 } }
+  ]
 }
