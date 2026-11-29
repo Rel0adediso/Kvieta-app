@@ -1,8 +1,8 @@
 <Project>
   <PropertyGroup>
-    <!-- Installer/FileVersion must exceed both Alpha 6.x and distributed 7.0.0 preview builds. -->
-    <Version>7.0.1</Version>
-    <KvietaReleaseLabel>v1.0.0</KvietaReleaseLabel>
+    <!-- Installer/FileVersion must exceed every distributed Windows build. -->
+    <Version>7.0.2</Version>
+    <KvietaReleaseLabel>v1.0.1</KvietaReleaseLabel>
     <KvietaGuardianRevision>4</KvietaGuardianRevision>
   </PropertyGroup>
 </Project>

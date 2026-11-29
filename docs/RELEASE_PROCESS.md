@@ -11,9 +11,9 @@ Every Kvieta version must follow this process:
 7. Publish a GitHub Release with the same English notes when release tooling is available.
 8. Attach the matching installer, verification manifest, and SHA-256 values. State clearly whether the package is Authenticode-signed.
 
-Current target: **Kvieta v1.0.0**, published for Windows x64. Public tag/label: `v1.0.0`.
-Numeric MSI/FileVersion: **7.0.1**. This exceeds the previously distributed Alpha
-4.x–6.x and 7.0.0 preview packages. Never lower the installer version or enable arbitrary downgrades.
+Current target: **Kvieta v1.0.1** for Windows x64. The public tag will be `v1.0.1`.
+Numeric MSI/FileVersion is **7.0.2**, which supports upgrades from the published 7.0.1
+build and earlier Alpha and preview packages. Never lower the installer version or enable arbitrary downgrades.
 
 `main` is the development branch; `stable` is the approved release branch.
 Both run the same quality gates. CI reads the package and release versions
@@ -37,10 +37,10 @@ releases. Keep release approval on that environment.
 Build unsigned community artifacts with:
 
 ```powershell
-./scripts/build-test-installer.ps1 -Version 7.0.1 -ReleaseLabel v1.0.0 -CommunityRelease -StableBuild
+./scripts/build-test-installer.ps1 -Version 7.0.2 -ReleaseLabel v1.0.1 -CommunityRelease -StableBuild
 ```
 
-Output: `artifacts/installer-community/7.0.1`. Rebuild after every accepted source
+Output: `artifacts/installer-community/7.0.2`. Rebuild after every accepted source
 change; never attach the previous 1.0.0 artifacts. Verify the exact candidate commit
 and hash, then complete Windows installation, upgrade, recovery and uninstall acceptance tests. The stable feed signs
 the exact community Setup executable and records its block hashes. Kvieta can reuse matching blocks from an earlier cached

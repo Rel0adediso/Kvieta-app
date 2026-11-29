@@ -1,12 +1,12 @@
 [CmdletBinding()]
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string]$Version = '7.0.1',
+    [string]$Version = '7.0.2',
 
     [string]$BuildRoot = [Environment]::GetFolderPath('CommonApplicationData'),
 
     [ValidatePattern('^[0-9A-Za-z][0-9A-Za-z.-]*$')]
-    [string]$ReleaseLabel = 'v1.0.0',
+    [string]$ReleaseLabel = 'v1.0.1',
 
     [switch]$CommunityRelease,
     [switch]$StableBuild
@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 if ($StableBuild -and (-not $CommunityRelease -or -not $PSBoundParameters.ContainsKey('ReleaseLabel'))) {
     throw 'A stable build requires a community Release package and an explicit public release label.'
 }
-if (-not $StableBuild -and $Version -ne '7.0.1' -and (-not $PSBoundParameters.ContainsKey('ReleaseLabel') -or $ReleaseLabel -eq 'v1.0.0')) {
+if (-not $StableBuild -and $Version -ne '7.0.2' -and (-not $PSBoundParameters.ContainsKey('ReleaseLabel') -or $ReleaseLabel -eq 'v1.0.1')) {
     throw 'Specify the corresponding release label when changing the installer version.'
 }
 $repositoryRoot = Split-Path -Parent $PSScriptRoot

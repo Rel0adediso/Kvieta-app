@@ -1,5 +1,13 @@
 # Kvieta release notes
 
+## Kvieta v1.0.1
+
+- Strengthened Guardian service permissions and separation between the Windows app and privileged protection operations.
+- Hardened installer repair, protected file handling, and update verification. Windows MSI and file version 7.0.2 upgrades the published 7.0.1 build as well as older supported packages.
+- Manager phones now use an encrypted HTTPS connection. Pair existing manager phones again after updating. Windows administrator recovery and offline recovery codes remain available.
+- Android users moving from Alpha 1.3 or an older build must uninstall the old companion, install the newly signed Alpha 1.4, and pair it again.
+- Release checks cover preservation of Guardian policy, PIN enrollment, and the user profile, along with administrator repair and uninstall. Community packages are Authenticode-unsigned. The stable feed signs each update package hash.
+
 ## Kvieta v1.0.0
 
 - Redesigned Windows dashboard with English and Turkish support, app usage insights, and a short-video pause surface.

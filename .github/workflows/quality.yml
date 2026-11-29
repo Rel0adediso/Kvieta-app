@@ -270,7 +270,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        previous: ['Alpha 6.5', '7.0.0 preview']
+        previous: ['Alpha 6.5', '7.0.0 preview', '7.0.1 stable']
     env:
       INSTALLER_VERSION: ${{ needs.validate.outputs.installer_version }}
       RELEASE_LABEL: ${{ needs.validate.outputs.release_label }}
@@ -293,6 +293,15 @@ jobs:
         if: matrix.previous == '7.0.0 preview'
         shell: pwsh
         run: ./previous/scripts/build-test-installer.ps1 -Version 7.0.0 -ReleaseLabel v1.0.0 -CommunityRelease
+      - name: Verify the published 7.0.1 installer
+        if: matrix.previous == '7.0.1 stable'
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'Kvieta-Setup-v1.0.0.exe'
+          Invoke-WebRequest -Uri 'https://github.com/Rel0adediso/Kvieta-app/releases/download/stable-7.0.1/Kvieta-Setup-v1.0.0.exe' -OutFile $setup
+          if ((Get-FileHash -LiteralPath $setup).Hash -ne 'd7f9494b1da1faa97d397536893718dbf5ecdb9513d7ebe510b2db71b3b6ed4f') {
+            throw 'The published 7.0.1 Setup did not match the pinned release hash.'
+          }
       - name: Upgrade, repair, and uninstall the packaged candidate
         shell: pwsh
         env:
@@ -302,6 +311,8 @@ jobs:
           $options = @{}
           if ($env:PREVIOUS -eq '7.0.0 preview') {
             $options = @{ PreviousSetup = 'previous/artifacts/installer-community/7.0.0/Kvieta-Setup-v1.0.0.exe'; PreviousVersion = '7.0.0' }
+          } elseif ($env:PREVIOUS -eq '7.0.1 stable') {
+            $options = @{ PreviousSetup = (Join-Path $env:RUNNER_TEMP 'Kvieta-Setup-v1.0.0.exe'); PreviousVersion = '7.0.1' }
           }
           ./tests/release-candidate.tests.ps1 -Candidate "package/Kvieta-Setup-$env:RELEASE_LABEL.exe" -ExpectedVersion $env:INSTALLER_VERSION @options
       - name: Collect acceptance logs

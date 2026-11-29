@@ -1,6 +1,6 @@
 # Kvieta roadmap
 
-**Aktif hedef:** Kvieta v1.0.0 follow-up validation on Windows.
+**Aktif hedef:** Kvieta v1.0.1 security update validation on Windows.
 
 ## Windows v1.0
 
