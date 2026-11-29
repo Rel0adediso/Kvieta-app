@@ -11,7 +11,7 @@ Every Kvieta version must follow this process:
 7. Publish a GitHub Release with the same English notes when release tooling is available.
 8. Attach the matching installer, verification manifest, and SHA-256 values. State clearly whether the package is Authenticode-signed.
 
-Current target: **Kvieta v1.0.1** for Windows x64. The public tag will be `v1.0.1`.
+Current target: **Kvieta v1.0.1** for Windows x64. Public tag `v1.0.1` identifies the published package.
 Numeric MSI/FileVersion is **7.0.2**, which supports upgrades from the published 7.0.1
 build and earlier Alpha and preview packages. Never lower the installer version or enable arbitrary downgrades.
 

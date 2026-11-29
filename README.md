@@ -14,25 +14,25 @@ A calm, local-first way to understand and manage screen time on Windows.
 ![.NET](https://img.shields.io/badge/.NET-10-87946B?style=flat-square&labelColor=292B26)
 ![WPF](https://img.shields.io/badge/UI-WPF-C9B98E?style=flat-square&labelColor=292B26)
 ![Privacy](https://img.shields.io/badge/privacy-local--first-87946B?style=flat-square&labelColor=292B26)
-![Status](https://img.shields.io/badge/status-v1.0.0-C9B98E?style=flat-square&labelColor=292B26)
+![Status](https://img.shields.io/badge/status-v1.0.1-C9B98E?style=flat-square&labelColor=292B26)
 ![License](https://img.shields.io/badge/license-MIT-87946B?style=flat-square&labelColor=292B26)
 
 </div>
 
 Kvieta helps make computer time visible and intentional without turning it into punishment. Schedules, rules, usage history, credentials, and recovery data stay on the Windows device. No Kvieta account is required.
 
-## Kvieta v1.0.0 for Windows x64
+## Kvieta v1.0.1 for Windows x64
 
-[**Download Kvieta Setup for Windows x64**](https://github.com/Rel0adediso/kvieta-app/releases/download/v1.0.0/Kvieta-Setup-v1.0.0.exe)
+[**Download Kvieta Setup for Windows x64**](https://github.com/Rel0adediso/kvieta-app/releases/download/v1.0.1/Kvieta-Setup-v1.0.1.exe)
 
 The self-contained setup supports English and Turkish and does not require the
 .NET SDK. This release is intentionally unsigned, so Windows
 SmartScreen may show an **Unknown publisher** warning.
 
 The standalone MSI, checksum files, release manifest, detailed notes, and known
-limitations are on the [Kvieta v1.0.0 release page](https://github.com/Rel0adediso/kvieta-app/releases/tag/v1.0.0). Verify the Setup EXE with the attached `.sha256` file before running it.
+limitations are on the [Kvieta v1.0.1 release page](https://github.com/Rel0adediso/kvieta-app/releases/tag/v1.0.1). Verify the Setup EXE with the attached `.sha256` file before running it.
 
-> **Upgrading:** v1.0.0 uses installer/file version **7.0.1**. Install it over Alpha 6.x or a 7.0.0 preview using the guided Setup. Windows release checks covered upgrading from Alpha 6.5 and a 7.0.0 preview, preserving Guardian policy and enrollment.
+> **Upgrading:** v1.0.1 uses installer and file version **7.0.2**. Run the guided Setup over your existing installation. Release checks cover upgrades from Alpha 6.5, the 7.0.0 preview, and the published 7.0.1 build. Pair existing manager phones again to use the new encrypted connection.
 
 ## Choose the relationship you want with time
 
@@ -69,7 +69,7 @@ Community releases are Authenticode-unsigned. With a configured stable channel, 
 
 ## Project status
 
-**Kvieta v1.0.0 is available for Windows x64.**
+**Kvieta v1.0.1 is available for Windows x64.**
 
 - Windows quality gates cover installation, upgrades, administrator repair, uninstall, and signed startup updates.
 - The release manifest identifies the exact source commit and package hashes.

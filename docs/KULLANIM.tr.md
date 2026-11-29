@@ -1,14 +1,15 @@
 # Kvieta kullanım ve kurtarma rehberi
 
-> Güncel sürüm: Windows x64 için **Kvieta v1.0.0**. Topluluk Setup’ı Authenticode imzası taşımaz. İndirdiğiniz dosyayı SHA-256 özetiyle doğrulayın.
+> Windows x64 için güncel sürüm **Kvieta v1.0.1**. Topluluk Setup’ı Authenticode imzası taşımaz. İndirdiğiniz dosyayı SHA-256 özetiyle doğrulayın.
 
 ## Kurulum ve güncelleme
 
-1. [Kvieta Setup v1.0.0](https://github.com/Rel0adediso/Kvieta-app/releases/tag/v1.0.0) dosyasını resmî yayın sayfasından indirin. Windows Installer sürümü 7.0.1’dir.
+1. Windows Installer sürümü 7.0.2 olan yükleyiciyi resmî yayın sayfasından indirin. [Kvieta v1.0.1](https://github.com/Rel0adediso/Kvieta-app/releases/tag/v1.0.1)
 2. `Kvieta-Setup-<sürüm>.exe` dosyasını açın ve Türkçe ya da English seçin.
 3. Temiz kurulumda sihirbaz kullanım biçimi, koruma seviyesi, cihaz adı, günlük süre, Windows başlangıcı ve masaüstü kısayolunu sorar.
 4. Kvieta zaten kuruluysa kurucu doğrudan **Güncelle/Onar** ekranına gider. Daha yeni paket yükseltme yapar; aynı sürüm onarım sunar; eski paket downgrade'i engeller.
 5. Yönetici izni yalnız Windows Installer işlemi gerektiğinde istenir. Kurulum başarısız olursa yeni ilk kullanım ayarları kaydedilmez.
+6. Güncellemeden sonra yeni şifreli bağlantıyı kullanmak için mevcut yönetici telefonlarını yeniden eşleştirin.
 
 Kvieta varsayılan olarak `C:\Program Files\Kvieta` altına kurulur. Kullanıcı ayarları ve geçmiş `%LOCALAPPDATA%\Kvieta`, korunan policy ile Guardian durumu `%ProgramData%\Kvieta` altında tutulur. Güncelleme ve onarım bu alanları korur.
 

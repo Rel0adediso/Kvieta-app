@@ -1,6 +1,6 @@
 # Kvieta usage and recovery guide
 
-> Current release: **Kvieta v1.0.0** for Windows x64. The community Setup is Authenticode-unsigned. Verify the download with its SHA-256 file.
+> The current Windows x64 release is **Kvieta v1.0.1**. The community Setup is Authenticode-unsigned. Verify the download with its SHA-256 file.
 
 ## Interface and quick guide
 
@@ -26,11 +26,12 @@ start a focus session from Today.
 
 ## Installation and update
 
-1. Download [Kvieta Setup v1.0.0](https://github.com/Rel0adediso/Kvieta-app/releases/tag/v1.0.0) from the official release page. The Windows Installer version is 7.0.1.
+1. Download the Setup for Windows Installer version 7.0.2 from the official release page. [Kvieta v1.0.1](https://github.com/Rel0adediso/Kvieta-app/releases/tag/v1.0.1)
 2. Open `Kvieta-Setup-<version>.exe` and select English or Turkish.
 3. On a clean install, the wizard asks for the usage mode, protection level, device name, daily limit, Windows startup, and desktop shortcut preferences.
 4. If Kvieta is already installed, setup opens the **Update/Repair** screen directly. A newer package upgrades, the same version offers repair, and an older package is blocked from downgrading the installation.
 5. Administrator approval is requested only when Windows Installer needs it. New first-use settings are not saved if installation fails.
+6. After updating, pair existing manager phones again to use the new encrypted connection.
 
 Kvieta is installed under `C:\Program Files\Kvieta` by default. User settings and history are stored under `%LOCALAPPDATA%\Kvieta`; protected policy and Guardian state are stored under `%ProgramData%\Kvieta`. Update and repair are designed to preserve these areas.
 

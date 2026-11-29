@@ -14,25 +14,25 @@ Windows'ta ekran süresini anlamanın ve yönetmenin sakin, yerel yolu.
 ![.NET](https://img.shields.io/badge/.NET-10-87946B?style=flat-square&labelColor=292B26)
 ![WPF](https://img.shields.io/badge/UI-WPF-C9B98E?style=flat-square&labelColor=292B26)
 ![Privacy](https://img.shields.io/badge/gizlilik-yerel--öncelikli-87946B?style=flat-square&labelColor=292B26)
-![Status](https://img.shields.io/badge/durum-v1.0.0-C9B98E?style=flat-square&labelColor=292B26)
+![Status](https://img.shields.io/badge/durum-v1.0.1-C9B98E?style=flat-square&labelColor=292B26)
 ![License](https://img.shields.io/badge/lisans-MIT-87946B?style=flat-square&labelColor=292B26)
 
 </div>
 
 Kvieta, bilgisayar kullanımını cezaya çevirmeden zamanı görünür ve bilinçli hale getirir. Planlar, kurallar, kullanım geçmişi, kimlik bilgileri ve kurtarma verileri Windows cihazında kalır. Kvieta hesabı gerekmez.
 
-## Windows x64 için Kvieta v1.0.0
+## Windows x64 için Kvieta v1.0.1
 
-[**Windows x64 için Kvieta Setup'ı indir**](https://github.com/Rel0adediso/kvieta-app/releases/download/v1.0.0/Kvieta-Setup-v1.0.0.exe)
+[**Windows x64 için Kvieta Setup'ı indir**](https://github.com/Rel0adediso/kvieta-app/releases/download/v1.0.1/Kvieta-Setup-v1.0.1.exe)
 
 Self-contained kurucu Türkçe ve English destekler; .NET SDK gerektirmez. Bu
 sürüm bilerek imzasızdır, bu nedenle Windows SmartScreen
 **Bilinmeyen yayıncı** uyarısı gösterebilir.
 
 Bağımsız MSI, checksum dosyaları, release manifesti, ayrıntılı notlar ve bilinen
-sınırlar [Kvieta v1.0.0 yayın sayfasında](https://github.com/Rel0adediso/kvieta-app/releases/tag/v1.0.0) bulunur. Çalıştırmadan önce Setup EXE'yi ekli `.sha256` dosyasıyla doğrulayın.
+sınırlar [Kvieta v1.0.1 yayın sayfasında](https://github.com/Rel0adediso/kvieta-app/releases/tag/v1.0.1) bulunur. Çalıştırmadan önce Setup EXE'yi ekli `.sha256` dosyasıyla doğrulayın.
 
-> **Önemli:** v1.0.0, önceki Alpha paketlerinin yerini alır. Mevcut Kvieta kurulumunun üzerine doğrudan kurulabilir; ayarlar, kullanım geçmişi, kurtarma verileri ve korunan policy korunur.
+> **Yükseltme** için v1.0.1 yükleyicisini mevcut Kvieta kurulumunun üzerine çalıştırın. Ayarlar, kullanım geçmişi, kurtarma verileri ve korunan ilkeler korunur. Yeni şifreli bağlantıyı kullanmak için mevcut yönetici telefonlarını yeniden eşleştirin.
 
 ## Zamanla nasıl bir ilişki kuracağını seç
 
@@ -69,14 +69,14 @@ Community paketlerinde Authenticode imzası yoktur. Stable kanalı yapılandır�
 
 ## Projenin durumu
 
-**Kvieta v1.0.0 Windows x64 için yayında.**
+**Kvieta v1.0.1 Windows x64 için yayında.**
 
-Görünen sürüm v1.0.0. MSI/dosya sürümü 7.0.1. Windows testlerinde Alpha 6.5 ve 7.0.0 önizlemesinden geçişte Guardian ayarlarının ve PIN kaydının korunduğu doğrulandı. Eski Alpha sürümlerinden geçmek için Setup'ı elle indirip çalıştırın.
+MSI ve dosya sürümü 7.0.2. Windows testlerinde Alpha 6.5, 7.0.0 önizlemesi ve dağıtılan 7.0.1 sürümünden geçişte Guardian ayarlarının ve PIN kaydının korunduğu doğrulandı. Eski Alpha sürümlerinden geçmek için Setup'ı elle indirip çalıştırın.
 
 - Kaynak kod bugün çalıştırılabilir; Windows paket hattı hazırdır.
 - Debug ve Release derlemeleri, smoke testleri, belge kontrolleri ve public-build bypass kontrolleri kalite kapısı olarak çalışır.
 - Community kurucular bilerek imzasızdır; Windows SmartScreen **Bilinmeyen yayıncı** uyarısı gösterebilir.
-- v1.0.0 Setup EXE, MSI, checksum ve manifest tam kaynak commit'ini belirtir.
+- v1.0.1 paketinin manifesti kaynak commit'ini ve dosyaların SHA-256 özetlerini belirtir.
 
 Kalan doğrulamalar için [yol haritasına](ROADMAP.md), ayrıntılı geçmiş için [sürüm notlarına](RELEASE_NOTES.md) bakın.
 

@@ -4,7 +4,7 @@
 
 ## Windows v1.0
 
-- The Windows x64 community installer and verification files are available from the v1.0.0 GitHub Release.
+- The Windows x64 community installer and verification files are available from the v1.0.1 GitHub Release.
 - Extend physical-device coverage for installation, recovery, display scaling and Windows lifecycle behavior.
 - Keep support, known limitations and upgrade guidance up to date.
 
