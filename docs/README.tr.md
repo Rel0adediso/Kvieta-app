@@ -34,6 +34,14 @@ sınırlar [Kvieta v1.0.1 yayın sayfasında](https://github.com/Rel0adediso/kvi
 
 > **Yükseltme** için v1.0.1 yükleyicisini mevcut Kvieta kurulumunun üzerine çalıştırın. Ayarlar, kullanım geçmişi, kurtarma verileri ve korunan ilkeler korunur. Yeni şifreli bağlantıyı kullanmak için mevcut yönetici telefonlarını yeniden eşleştirin.
 
+## WinGet ile kurulum
+
+Kvieta’yı WinGet ile de yükleyebilirsiniz.
+
+```powershell
+winget install kvieta
+```
+
 ## Zamanla nasıl bir ilişki kuracağını seç
 
 | Biçim | Kime göre? | Deneyim |

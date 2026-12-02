@@ -34,6 +34,14 @@ limitations are on the [Kvieta v1.0.1 release page](https://github.com/Rel0adedi
 
 > **Upgrading:** v1.0.1 uses installer and file version **7.0.2**. Run the guided Setup over your existing installation. Release checks cover upgrades from Alpha 6.5, the 7.0.0 preview, and the published 7.0.1 build. Pair existing manager phones again to use the new encrypted connection.
 
+## Install with WinGet
+
+You can also install Kvieta with WinGet.
+
+```powershell
+winget install kvieta
+```
+
 ## Choose the relationship you want with time
 
 | Mode | Designed for | Experience |
